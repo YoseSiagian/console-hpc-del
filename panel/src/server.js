@@ -28,7 +28,8 @@ function findGameruleSpec(name) {
 
 // Returns null when the server did not answer with a value of the expected kind.
 function parseGameruleResponse(output, spec) {
-  const value = String(output || "").trim().match(/(?:set to:|currently:)\s*(\S+)/i)?.[1].replace(/\.$/, "");
+  // Purpur 26.3 says "... is currently set to true"; older versions add a colon.
+  const value = String(output || "").match(/\bset to:?\s+(\S+)/i)?.[1];
   const valid = spec.type === "bool" ? /^(true|false)$/ : /^-?\d+$/;
   return value && valid.test(value) ? value : null;
 }

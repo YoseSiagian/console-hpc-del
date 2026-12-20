@@ -225,12 +225,23 @@ test("settings that can change live do, and the server cannot undo other saved c
   assert.equal((await p.api("GET", "/api/status")).body.restartNeeded, false);
 });
 
+test("game rule answers from Purpur 26.3 are understood", () => {
+  const { parseGameruleResponse } = require("../src/server");
+  const bool = { type: "bool" };
+  const int = { type: "int" };
+  assert.equal(parseGameruleResponse("Game rule pvp is currently set to true", bool), "true");
+  assert.equal(parseGameruleResponse("Game rule random_tick_speed is currently set to 3", int), "3");
+  assert.equal(parseGameruleResponse("Gamerule pvp is currently set to: false", bool), "false");
+  assert.equal(parseGameruleResponse("Game rule pvp is currently set to 3", bool), null);
+  assert.equal(parseGameruleResponse("Incorrect argument for command", int), null);
+});
+
 test("game rules are checked before they reach the server", async (t) => {
   const p = await setup(t);
   const sent = [];
   p.state.onCommand = async (cmd) => {
     sent.push(cmd);
-    return "Gamerule minecraft:x is now set to: 5";
+    return "Game rule random_tick_speed is now set to 5";
   };
   assert.equal((await p.api("PUT", "/api/gamerules", { rule: "pvp", value: "true" })).status, 409);
   p.state.running = true;

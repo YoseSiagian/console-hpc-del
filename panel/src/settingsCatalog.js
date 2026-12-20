@@ -1,7 +1,8 @@
 "use strict";
 
 // The settings Purpur 26.3 really reads. Both lists were taken from the server jar:
-// DedicatedServerProperties (server.properties) and GameRules (live game rules).
+// DedicatedServerProperties (server.properties) and GameRules (live game rules, without
+// max_minecart_speed, which needs an experimental datapack).
 // pvp, allow-nether, spawn-monsters and enable-command-block are game rules now, and
 // spawn-animals and spawn-npcs no longer exist, so none of them belong in PROPERTIES.
 
@@ -148,7 +149,6 @@ const GAMERULES = [
   ruleInt("max_command_sequence_length", "advanced", "Batas rantai perintah", ""),
   ruleInt("max_command_forks", "advanced", "Batas cabang perintah", ""),
   ruleInt("max_block_modifications", "advanced", "Batas blok per perintah", ""),
-  ruleInt("max_minecart_speed", "advanced", "Kecepatan maksimal minecart", "", 1000),
 ];
 
 module.exports = { GROUPS, PROPERTIES, GAMERULES };
