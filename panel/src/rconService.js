@@ -1,0 +1,271 @@
+"use strict";
+
+const { Rcon } = require("rcon-client");
+
+function sanitizeCommand(rawCommand) {
+  if (typeof rawCommand !== "string") {
+    return "";
+  }
+  return rawCommand.trim().replace(/^\/+/, "").trim();
+}
+
+function stripMcColors(text) {
+  return String(text || "").replace(/§[0-9a-fklmnor]/gi, "");
+}
+
+function parseListOutput(raw) {
+  const clean = stripMcColors(raw).trim();
+  const match = clean.match(/There are (\d+) of a max of (\d+) players online:(.*)/i);
+  if (!match) {
+    return { online: 0, max: 0, players: [], raw: clean };
+  }
+  const online = Number(match[1]);
+  const max = Number(match[2]);
+  const tail = (match[3] || "").trim();
+  const players = tail
+    ? tail
+        .split(",")
+        .map((p) => p.trim())
+        .filter(Boolean)
+    : [];
+  return { online, max, players, raw: clean };
+}
+
+function parseTpsOutput(raw) {
+  const clean = stripMcColors(raw).trim();
+  let tps5s = null;
+  let tps1m = null;
+  let tps5m = null;
+  let tps15m = null;
+
+  const labeledMatch = clean.match(/TPS from last\s*([^:]+):\s*([^\r\n]+)/i);
+  if (labeledMatch) {
+    const labels = labeledMatch[1]
+      .split(",")
+      .map((s) => s.trim().toLowerCase());
+    const values = labeledMatch[2]
+      .split(",")
+      .map((s) => {
+        const m = s.match(/\*?\s*(\d+(?:\.\d+)?)/);
+        return m ? Number(m[1]) : null;
+      });
+
+    for (let i = 0; i < labels.length; i += 1) {
+      const val = values[i];
+      if (!Number.isFinite(val)) continue;
+      if (labels[i] === "5s") tps5s = val;
+      else if (labels[i] === "1m") tps1m = val;
+      else if (labels[i] === "5m") tps5m = val;
+      else if (labels[i] === "15m") tps15m = val;
+    }
+
+    if (tps1m === null) {
+      const firstValid = values.find((v) => Number.isFinite(v));
+      if (firstValid !== undefined) tps1m = firstValid;
+    }
+  } else {
+    const afterColon = clean.includes(":") ? clean.slice(clean.indexOf(":") + 1) : clean;
+    const nums = [...afterColon.matchAll(/\*?\s*(\d+(?:\.\d+)?)/g)]
+      .map((m) => Number(m[1]))
+      .filter((v) => Number.isFinite(v));
+    if (nums.length > 0) {
+      tps1m = nums[0] ?? null;
+      tps5m = nums[1] ?? null;
+      tps15m = nums[2] ?? null;
+    }
+  }
+
+  return {
+    tps5s,
+    tps1m,
+    tps5m,
+    tps15m,
+    raw: clean,
+  };
+}
+
+function createRconService({
+  host,
+  port,
+  password,
+  timeout = 4000,
+  idleTimeoutMs = 4 * 60 * 1000,
+  connectFn,
+}) {
+  const connect = connectFn || ((opts) => Rcon.connect(opts));
+
+  let client = null;
+  let connectingPromise = null;
+  let queue = Promise.resolve();
+  let idleTimer = null;
+  let cachedTps = null;
+  let cachedTpsAt = 0;
+
+  function clearIdleTimer() {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  }
+
+  function resetIdleTimer() {
+    clearIdleTimer();
+    if (idleTimeoutMs > 0 && client) {
+      idleTimer = setTimeout(() => {
+        disconnect().catch(() => {});
+      }, idleTimeoutMs);
+      if (idleTimer.unref) idleTimer.unref();
+    }
+  }
+
+  function attachClientListeners(c) {
+    if (!c || typeof c.on !== "function") return;
+    c.on("end", () => {
+      if (client === c) {
+        client = null;
+        clearIdleTimer();
+      }
+    });
+    c.on("error", () => {
+      if (client === c) {
+        client = null;
+        clearIdleTimer();
+      }
+    });
+  }
+
+  async function ensureConnected() {
+    if (client && (!client.socket || !client.socket.destroyed)) {
+      return client;
+    }
+    client = null;
+    if (connectingPromise) {
+      return connectingPromise;
+    }
+    connectingPromise = (async () => {
+      const c = await connect({ host, port, password, timeout });
+      attachClientListeners(c);
+      client = c;
+      return c;
+    })();
+    try {
+      return await connectingPromise;
+    } finally {
+      connectingPromise = null;
+    }
+  }
+
+  async function disconnect() {
+    clearIdleTimer();
+    cachedTps = null;
+    cachedTpsAt = 0;
+    if (connectingPromise) {
+      try {
+        await connectingPromise;
+      } catch {
+        // Ignore pending connect error during disconnect
+      }
+    }
+    const c = client;
+    client = null;
+    if (c && typeof c.end === "function") {
+      try {
+        await c.end();
+      } catch {
+        // Ignore close errors
+      }
+    }
+  }
+
+  async function sendCommand(rawCommand) {
+    const cmd = sanitizeCommand(rawCommand);
+    if (!cmd) {
+      const err = new Error("Command cannot be empty");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (/[\r\n]/.test(cmd)) {
+      const err = new Error("Single-line commands only");
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const run = queue.then(async () => {
+      clearIdleTimer();
+      try {
+        let c = await ensureConnected();
+        try {
+          const response = await c.send(cmd);
+          return stripMcColors(response || "").trim();
+        } catch (err) {
+          if (client === c) {
+            client = null;
+          }
+          if (c && typeof c.end === "function") {
+            await c.end().catch(() => {});
+          }
+          if (cmd.toLowerCase() === "stop") {
+            throw err;
+          }
+          c = await ensureConnected();
+          const retryResponse = await c.send(cmd);
+          return stripMcColors(retryResponse || "").trim();
+        }
+      } finally {
+        if (client) {
+          resetIdleTimer();
+        }
+      }
+    });
+
+    queue = run.catch(() => {});
+    return run;
+  }
+
+  function isConnected() {
+    return Boolean(client && (!client.socket || !client.socket.destroyed));
+  }
+
+  function getCachedTps() {
+    if (!cachedTps) return null;
+    return { ...cachedTps, cached: true };
+  }
+
+  async function getTps({ force = false, cacheTtlMs = 45_000 } = {}) {
+    const now = Date.now();
+    if (!force && cachedTps && now - cachedTpsAt < cacheTtlMs) {
+      return { ...cachedTps, cached: true };
+    }
+    const raw = await sendCommand("tps");
+    const parsed = parseTpsOutput(raw);
+    const entry = {
+      ...parsed,
+      updatedAt: new Date().toISOString(),
+    };
+    cachedTps = entry;
+    cachedTpsAt = Date.now();
+    return { ...entry, cached: false };
+  }
+
+  async function listPlayers() {
+    const raw = await sendCommand("list");
+    return parseListOutput(raw);
+  }
+
+  return {
+    sendCommand,
+    listPlayers,
+    disconnect,
+    isConnected,
+    getCachedTps,
+    getTps,
+  };
+}
+
+module.exports = {
+  sanitizeCommand,
+  stripMcColors,
+  parseListOutput,
+  parseTpsOutput,
+  createRconService,
+};

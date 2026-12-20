@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MC Panel — Purpur 26.3</title>
+  <link rel="stylesheet" href="/styles.css?v=5" />
+</head>
+<body>
+  <div id="login-view" class="login-wrapper">
+    <div class="login-card">
+      <div class="brand-row">
+        <span class="brand-dot"></span>
+        <h1>MC Panel</h1>
+      </div>
+      <p class="muted">CT 712 • Purpur 26.3 Control Plane</p>
+      <form id="login-form">
+        <label>
+          <span>Username</span>
+          <input id="login-user" name="username" type="text" autocomplete="username" required />
+        </label>
+        <label>
+          <span>Password</span>
+          <input id="login-pass" name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <div id="login-error" class="error-text hidden"></div>
+        <button type="submit" class="btn btn-primary full-width">Sign In</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-row">
+          <span id="status-dot" class="status-dot dot-offline"></span>
+          <h1>mc-server</h1>
+          <span id="status-badge" class="badge badge-offline">Offline</span>
+          <span id="user-badge" class="badge badge-role">member</span>
+        </div>
+        <span class="muted small">Purpur 26.3 • Auto-Stop 10m • <span id="whitelist-status-text">Whitelist Off</span></span>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-start" class="btn btn-success hidden">Start</button>
+        <button id="btn-restart" class="btn btn-warning hidden">Restart</button>
+        <button id="btn-stop" class="btn btn-danger hidden">Graceful Stop</button>
+        <button id="btn-logout" class="btn btn-ghost">Logout</button>
+      </div>
+    </header>
+
+    <div id="ta-lock-banner" class="ta-banner hidden">
+      <strong>TA AI (Qwen4) Active — Minecraft Start Locked</strong>
+      <span>Container <code>ta-llama-qwen4-worker</code> sedang aktif di CT 712. Tombol Start/Restart dikunci sementara untuk mencegah OOM.</span>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <nav id="nav-tabs" class="tabs">
+      <button class="tab hidden" data-tab="dashboard" data-perm="view_dashboard">Dashboard</button>
+      <button class="tab hidden" data-tab="console" data-perm="console_view">Console</button>
+      <button class="tab hidden" data-tab="players" data-perm="players_manage">Players &amp; Whitelist</button>
+      <button class="tab hidden" data-tab="config" data-perm="config_edit,console_send">Server Config</button>
+      <button class="tab hidden" data-tab="backups" data-perm="backup_manage">Backups</button>
+      <button class="tab hidden" data-tab="files" data-perm="backup_manage">Files &amp; World</button>
+      <button class="tab hidden" data-tab="users" data-admin="true">Users &amp; Access</button>
+      <button class="tab" data-tab="account">Account</button>
+    </nav>
+
+    <main>
+      <section id="tab-dashboard" class="tab-panel hidden">
+        <section class="stats-grid">
+          <div class="stat-card">
+            <span class="stat-label">CPU Usage</span>
+            <strong id="stat-cpu" class="stat-value">0.0%</strong>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Memory</span>
+            <strong id="stat-ram" class="stat-value">0 MB / 5.5 GiB</strong>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Players Online</span>
+            <strong id="stat-players" class="stat-value">0 / 10</strong>
+          </div>
+          <div class="stat-card">
+            <div class="stat-head-row">
+              <span class="stat-label">Server TPS</span>
+              <button type="button" id="btn-refresh-tps" class="btn btn-xs btn-ghost" title="Baca TPS langsung via RCON">Refresh</button>
+            </div>
+            <strong id="stat-tps" class="stat-value">—</strong>
+            <span id="stat-tps-sub" class="muted xsmall">Server offline</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Uptime / World Disk</span>
+            <strong id="stat-uptime" class="stat-value">0m • 0 MB</strong>
+          </div>
+        </section>
+
+        <div class="players-grid">
+          <div class="card">
+            <div class="card-header">
+              <h2>Alamat Koneksi Server</h2>
+            </div>
+            <p class="muted small">Alamat Minecraft Java 26.3:</p>
+            <div class="address-group">
+              <div>
+                <span class="address-label">Publik (Luar Kampus — Singapore Relay)</span>
+                <div class="address-box">
+                  <code id="server-address-public">mc.ifs21009.fun</code>
+                  <button type="button" class="btn btn-sm btn-primary btn-copy" data-copy-target="server-address-public">Copy</button>
+                </div>
+              </div>
+              <div>
+                <span class="address-label">LAN Kampus</span>
+                <div class="address-box">
+                  <code id="server-address-lan">172.22.44.36:25565</code>
+                  <button type="button" class="btn btn-sm btn-ghost btn-copy" data-copy-target="server-address-lan">Copy</button>
+                </div>
+              </div>
+            </div>
+            <p class="muted small" style="margin-top: 10px;">
+              Server otomatis mati jika kosong selama 10 menit. Gunakan tombol <strong>Start</strong> di atas untuk menyalakan kembali.
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Pemain Sedang Online</h2>
+            </div>
+            <ul id="dashboard-online-list" class="entity-list"></ul>
+          </div>
+        </div>
+
+        <div id="dashboard-quick-card" class="card hidden" style="margin-top: 14px;">
+          <div class="card-header">
+            <h2>Quick Actions</h2>
+            <div class="quick-actions">
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd dash-online-only" data-cmd="time set day">Set Day</button>
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd dash-online-only" data-cmd="time set night">Set Night</button>
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd dash-online-only" data-cmd="weather clear">Clear Weather</button>
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd dash-online-only" data-cmd="save-all">Save All</button>
+            </div>
+          </div>
+          <form id="dash-say-form" class="broadcast-row">
+            <input id="dash-say-input" type="text" placeholder="Broadcast cepat ke chat game via /say..." autocomplete="off" />
+            <button type="submit" class="btn btn-primary btn-sm dash-online-only">Broadcast</button>
+          </form>
+        </div>
+      </section>
+
+      <section id="tab-console" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <h2>Live Console</h2>
+            <div id="console-quick-actions" class="quick-actions hidden">
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd" data-cmd="time set day">Set Day</button>
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd" data-cmd="time set night">Set Night</button>
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd" data-cmd="weather clear">Clear Weather</button>
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd" data-cmd="save-all">Save All</button>
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd" data-cmd="list">List Players</button>
+            </div>
+          </div>
+          <pre id="console-output" class="console-box"></pre>
+          <form id="command-form" class="console-input-row hidden">
+            <span class="prompt-prefix">&gt;</span>
+            <input id="command-input" type="text" placeholder="Kirim RCON command (mis. /time set day)..." autocomplete="off" />
+            <button type="submit" class="btn btn-primary">Send</button>
+          </form>
+          <form id="say-form" class="broadcast-row hidden">
+            <input id="say-input" type="text" placeholder="Broadcast cepat via /say..." autocomplete="off" />
+            <button type="submit" class="btn btn-ghost">Broadcast</button>
+          </form>
+        </div>
+      </section>
+
+      <section id="tab-players" class="tab-panel hidden">
+        <div class="players-grid">
+          <div class="card card-span-full">
+            <div class="card-header">
+              <h2>Online Players &amp; Quick Controls</h2>
+              <button id="btn-refresh-players" class="btn btn-sm btn-ghost">Refresh</button>
+            </div>
+            <ul id="online-list" class="entity-list"></ul>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Whitelist (Opsional)</h2>
+              <span id="players-whitelist-badge" class="badge badge-offline">Whitelist Off</span>
+            </div>
+            <form id="whitelist-form" class="inline-form">
+              <input id="whitelist-input" type="text" placeholder="Minecraft username" pattern="[A-Za-z0-9_]{3,16}" required />
+              <button type="submit" class="btn btn-primary btn-sm">Add</button>
+            </form>
+            <ul id="whitelist-list" class="entity-list"></ul>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Operators (OP)</h2>
+            </div>
+            <form id="op-form" class="inline-form">
+              <input id="op-input" type="text" placeholder="Minecraft username" pattern="[A-Za-z0-9_]{3,16}" required />
+              <button type="submit" class="btn btn-primary btn-sm">Add OP</button>
+            </form>
+            <ul id="ops-list" class="entity-list"></ul>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Banned Players</h2>
+            </div>
+            <form id="ban-form" class="inline-form">
+              <input id="ban-username-input" type="text" placeholder="Username" pattern="[A-Za-z0-9_]{3,16}" required />
+              <input id="ban-reason-input" type="text" placeholder="Alasan (opsional)" maxlength="100" />
+              <button type="submit" class="btn btn-danger btn-sm">Ban</button>
+            </form>
+            <ul id="banned-list" class="entity-list"></ul>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-config" class="tab-panel hidden">
+        <div id="gamerules-card" class="card hidden" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <div>
+              <h2>Live Game Rules (Langsung Tanpa Restart)</h2>
+              <p class="muted small">Berlaku real-time saat <code>mc-server</code> Running via persistent RCON.</p>
+            </div>
+            <button type="button" id="btn-refresh-gamerules" class="btn btn-sm btn-ghost">Refresh</button>
+          </div>
+          <p id="gamerules-offline-note" class="muted small hidden">Server sedang offline. Nyalakan <code>mc-server</code> untuk melihat &amp; mengubah Live Game Rules.</p>
+          <div id="gamerules-grid" class="gamerules-grid"></div>
+        </div>
+
+        <div id="server-props-card" class="card hidden">
+          <div class="card-header">
+            <div>
+              <h2>server.properties</h2>
+              <p class="muted small">World disk usage: <strong id="world-size">0 MB</strong></p>
+            </div>
+            <span id="restart-reminder" class="badge badge-warn hidden">Restart mc-server untuk menerapkan perubahan</span>
+          </div>
+          <form id="config-form">
+            <fieldset class="config-section">
+              <legend>World &amp; Performa</legend>
+              <div class="config-grid">
+                <label>
+                  <span>Render / View Distance Server (2–32)</span>
+                  <input name="view-distance" type="number" min="2" max="32" required />
+                </label>
+                <label>
+                  <span>Simulation Distance (2–32)</span>
+                  <input name="simulation-distance" type="number" min="2" max="32" required />
+                </label>
+                <label>
+                  <span>Level Seed (opsional)</span>
+                  <input name="level-seed" type="text" maxlength="100" placeholder="Kosongkan untuk seed acak" />
+                </label>
+                <label>
+                  <span>Level Type</span>
+                  <select name="level-type">
+                    <option value="minecraft:normal">minecraft:normal</option>
+                    <option value="minecraft:flat">minecraft:flat</option>
+                    <option value="minecraft:amplified">minecraft:amplified</option>
+                    <option value="minecraft:large_biomes">minecraft:large_biomes</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Allow Nether</span>
+                  <select name="allow-nether">
+                    <option value="true">true</option>
+                    <option value="false">false</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Spawn Protection (0–256)</span>
+                  <input name="spawn-protection" type="number" min="0" max="256" required />
+                </label>
+              </div>
+            </fieldset>
+
+            <fieldset class="config-section">
+              <legend>Gameplay &amp; Dunia</legend>
+              <div class="config-grid">
+                <label>
+                  <span>Difficulty</span>
+                  <select name="difficulty">
+                    <option value="peaceful">peaceful</option>
+                    <option value="easy">easy</option>
+                    <option value="normal">normal</option>
+                    <option value="hard">hard</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Default Gamemode</span>
+                  <select name="gamemode">
+                    <option value="survival">survival</option>
+                    <option value="creative">creative</option>
+                    <option value="adventure">adventure</option>
+                    <option value="spectator">spectator</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Force Gamemode</span>
+                  <select name="force-gamemode">
+                    <option value="false">false</option>
+                    <option value="true">true</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Hardcore</span>
+                  <select name="hardcore">
+                    <option value="false">false</option>
+                    <option value="true">true</option>
+                  </select>
+                </label>
+                <label>
+                  <span>PvP</span>
+                  <select name="pvp">
+                    <option value="true">true</option>
+                    <option value="false">false</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Allow Flight (Elytra / Creative)</span>
+                  <select name="allow-flight">
+                    <option value="false">false</option>
+                    <option value="true">true</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Spawn Monsters</span>
+                  <select name="spawn-monsters">
+                    <option value="true">true</option>
+                    <option value="false">false</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Spawn Animals</span>
+                  <select name="spawn-animals">
+                    <option value="true">true</option>
+                    <option value="false">false</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Spawn NPCs (Villagers)</span>
+                  <select name="spawn-npcs">
+                    <option value="true">true</option>
+                    <option value="false">false</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Enable Command Block</span>
+                  <select name="enable-command-block">
+                    <option value="false">false</option>
+                    <option value="true">true</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Max Players (1–100)</span>
+                  <input name="max-players" type="number" min="1" max="100" required />
+                </label>
+                <label>
+                  <span>MOTD</span>
+                  <input name="motd" type="text" maxlength="120" required />
+                </label>
+              </div>
+            </fieldset>
+
+            <fieldset class="config-section">
+              <legend>Akses</legend>
+              <div class="config-grid">
+                <label>
+                  <span>Whitelist Enabled</span>
+                  <select name="white-list">
+                    <option value="false">false (Bebas Masuk)</option>
+                    <option value="true">true (Wajib Whitelist)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Enforce Whitelist</span>
+                  <select name="enforce-whitelist">
+                    <option value="false">false</option>
+                    <option value="true">true</option>
+                  </select>
+                </label>
+              </div>
+            </fieldset>
+
+            <div class="config-actions">
+              <button type="submit" class="btn btn-primary">Save Properties</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section id="tab-backups" class="tab-panel hidden">
+        <div class="card" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <div>
+              <h2>Backup World (Manual &amp; Auto Mingguan)</h2>
+              <p class="muted small">Disimpan ke <code>/backups</code> (terpisah dari folder world). Auto-retention menghapus arsip paling lama otomatis.</p>
+            </div>
+            <button id="btn-create-backup" class="btn btn-primary">Buat Backup Sekarang</button>
+          </div>
+
+          <form id="backup-settings-form" class="config-grid">
+            <label class="checkbox-label">
+              <span>Auto Backup Mingguan (WIB)</span>
+              <select name="enabled">
+                <option value="true">Aktif</option>
+                <option value="false">Nonaktif</option>
+              </select>
+            </label>
+            <label>
+              <span>Hari (WIB)</span>
+              <select name="dayOfWeek">
+                <option value="0">Minggu</option>
+                <option value="1">Senin</option>
+                <option value="2">Selasa</option>
+                <option value="3">Rabu</option>
+                <option value="4">Kamis</option>
+                <option value="5">Jumat</option>
+                <option value="6">Sabtu</option>
+              </select>
+            </label>
+            <label>
+              <span>Jam (WIB, 0–23)</span>
+              <input name="hour" type="number" min="0" max="23" required />
+            </label>
+            <label>
+              <span>Menit (0–59)</span>
+              <input name="minute" type="number" min="0" max="59" required />
+            </label>
+            <label>
+              <span>Max Simpan Backup (1–10)</span>
+              <input name="maxBackups" type="number" min="1" max="10" required />
+            </label>
+            <div class="config-actions">
+              <button type="submit" class="btn btn-ghost">Simpan Jadwal</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Daftar Arsip Backup</h2>
+            <button id="btn-refresh-backups" class="btn btn-sm btn-ghost">Refresh</button>
+          </div>
+          <div id="backup-list" class="stack-list"></div>
+        </div>
+      </section>
+
+      <section id="tab-files" class="tab-panel hidden">
+        <div class="players-grid" style="margin-bottom: 14px;">
+          <div class="card">
+            <div class="card-header">
+              <h2>Upload World Lama (Chunked)</h2>
+            </div>
+            <p class="muted small">
+              Unggah file <code>.zip</code> atau <code>.tar.gz</code> ukuran besar (otomatis dipecah <strong>20 MB/chunk</strong> agar aman dari batas 100 MB Cloudflare). Server akan dimatikan bersih, 1 backup pengaman dibuat ke <code>/backups</code>, lalu <code>/mc-data/world</code> diganti otomatis.
+            </p>
+            <div class="inline-form" style="margin-top: 10px;">
+              <input id="world-upload-file" type="file" accept=".zip,.tar.gz,.tgz" />
+              <button type="button" id="btn-upload-world" class="btn btn-primary btn-sm">Upload &amp; Pasang</button>
+              <button type="button" id="btn-cancel-world-upload" class="btn btn-danger btn-sm hidden">Batal</button>
+            </div>
+            <div id="world-upload-progress-wrap" class="progress-wrap hidden">
+              <div class="progress-track">
+                <div id="world-upload-progress-bar" class="progress-bar" style="width: 0%;"></div>
+              </div>
+              <span id="world-upload-status" class="muted xsmall">Menyiapkan upload...</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Reset / Buat World Baru</h2>
+            </div>
+            <p class="muted small">
+              Menghentikan <code>mc-server</code>, membuat 1 backup pengaman world lama ke <code>/backups</code>, lalu menghapus <code>/mc-data/world</code> agar dunia baru ter-generate saat Start berikutnya.
+            </p>
+            <div class="config-grid" style="margin-top: 10px;">
+              <label>
+                <span>Level Seed Baru (opsional)</span>
+                <input id="reset-world-seed" type="text" maxlength="100" placeholder="Kosongkan untuk seed acak" />
+              </label>
+            </div>
+            <div class="config-actions">
+              <button type="button" id="btn-reset-world" class="btn btn-danger btn-sm">Reset World</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <div>
+              <h2>Plugin Manager (<code>/mc-data/plugins/</code>)</h2>
+              <p class="muted small">Hanya menerima file <code>.jar</code>. Perubahan plugin memerlukan <strong>Restart</strong> <code>mc-server</code>.</p>
+            </div>
+            <button type="button" id="btn-refresh-plugins" class="btn btn-sm btn-ghost">Refresh</button>
+          </div>
+          <div class="inline-form">
+            <input id="plugin-upload-file" type="file" accept=".jar" />
+            <button type="button" id="btn-upload-plugin" class="btn btn-primary btn-sm">Upload Plugin .jar</button>
+          </div>
+          <div id="plugins-list" class="stack-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Scoped Config File Editor</h2>
+              <p class="muted small">Editor aman terbatas hanya untuk file konfigurasi Purpur / Paper / Spigot / Bukkit yang tersedia.</p>
+            </div>
+            <div class="quick-actions">
+              <select id="scoped-config-select"></select>
+              <button type="button" id="btn-reload-scoped-config" class="btn btn-sm btn-ghost">Load</button>
+              <button type="button" id="btn-save-scoped-config" class="btn btn-sm btn-primary">Save Config</button>
+            </div>
+          </div>
+          <textarea id="scoped-config-editor" class="code-editor" spellcheck="false" placeholder="Pilih file konfigurasi untuk diedit..."></textarea>
+        </div>
+      </section>
+
+      <section id="tab-users" class="tab-panel hidden">
+        <div class="card" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <h2>Buat Akun Teman / User Baru</h2>
+            <div class="quick-actions">
+              <button type="button" id="preset-friend" class="btn btn-sm btn-ghost">Preset: Teman (On/Off Saja)</button>
+              <button type="button" id="preset-friend-start" class="btn btn-sm btn-ghost">Preset: Teman (Start Saja)</button>
+              <button type="button" id="preset-mod" class="btn btn-sm btn-ghost">Preset: Moderator</button>
+            </div>
+          </div>
+          <form id="create-user-form">
+            <div class="config-grid">
+              <label>
+                <span>Username</span>
+                <input id="new-user-name" type="text" pattern="[A-Za-z0-9_.-]{3,32}" placeholder="mis. budi" required />
+              </label>
+              <label>
+                <span>Password (min. 8 karakter)</span>
+                <input id="new-user-pass" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
+              </label>
+              <label>
+                <span>Role</span>
+                <select id="new-user-role">
+                  <option value="member">member</option>
+                  <option value="admin">admin</option>
+                </select>
+              </label>
+            </div>
+            <div class="perm-box" id="new-user-perms"></div>
+            <div class="config-actions" style="margin-top: 12px;">
+              <button type="submit" class="btn btn-primary">Buat User</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Daftar User Panel</h2>
+            <button id="btn-refresh-users" class="btn btn-sm btn-ghost">Refresh</button>
+          </div>
+          <div id="users-list" class="stack-list"></div>
+        </div>
+      </section>
+
+      <section id="tab-account" class="tab-panel hidden">
+        <div class="card" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <h2>Profil Akun</h2>
+          </div>
+          <p class="small">Login sebagai <strong id="account-username">-</strong> (<span id="account-role">-</span>)</p>
+          <p class="muted small">Izin aktif: <span id="account-perms">-</span></p>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Ubah Password</h2>
+              <p class="muted small">Disimpan langsung ke database SQLite terenkripsi hash <code>scrypt</code>.</p>
+            </div>
+          </div>
+          <form id="password-form" class="config-grid">
+            <label>
+              <span>Password Saat Ini</span>
+              <input id="pw-current" name="current_password" type="password" autocomplete="current-password" required />
+            </label>
+            <label>
+              <span>Password Baru (min. 8 karakter)</span>
+              <input id="pw-new" name="new_password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
+            </label>
+            <label>
+              <span>Konfirmasi Password Baru</span>
+              <input id="pw-confirm" name="confirm_password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
+            </label>
+            <div class="config-actions">
+              <button type="submit" class="btn btn-primary">Simpan Password Baru</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js?v=5"></script>
+</body>
+</html>

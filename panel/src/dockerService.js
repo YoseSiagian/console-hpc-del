@@ -1,0 +1,264 @@
+"use strict";
+
+const { EventEmitter } = require("events");
+
+const MC_CONTAINER = "mc-server";
+const TA_LOCK_CONTAINER = "ta-llama-qwen4-worker";
+const DEFAULT_MEM_LIMIT_BYTES = 5500 * 1024 * 1024;
+
+function stripAnsiAndPrompt(line) {
+  return line
+    .replace(/\u001b\[[0-9;]*[A-Za-z]/g, "")
+    .replace(/\r/g, "")
+    .replace(/^>+\.{0,4}\s?/, "")
+    .trimEnd();
+}
+
+function calcCpuPercent(stats) {
+  const cpuDelta =
+    (stats?.cpu_stats?.cpu_usage?.total_usage || 0) -
+    (stats?.precpu_stats?.cpu_usage?.total_usage || 0);
+  const sysDelta =
+    (stats?.cpu_stats?.system_cpu_usage || 0) -
+    (stats?.precpu_stats?.system_cpu_usage || 0);
+  const cpus =
+    stats?.cpu_stats?.online_cpus ||
+    stats?.cpu_stats?.cpu_usage?.percpu_usage?.length ||
+    1;
+  if (sysDelta <= 0 || cpuDelta <= 0) {
+    return 0;
+  }
+  return Number(((cpuDelta / sysDelta) * cpus * 100).toFixed(1));
+}
+
+function calcMemUsage(stats) {
+  const raw = stats?.memory_stats?.usage || 0;
+  const cache =
+    stats?.memory_stats?.stats?.inactive_file ??
+    stats?.memory_stats?.stats?.cache ??
+    0;
+  const used = raw > cache ? raw - cache : raw;
+  const limit = stats?.memory_stats?.limit || DEFAULT_MEM_LIMIT_BYTES;
+  return { usedBytes: used, limitBytes: limit };
+}
+
+function createDockerService(docker) {
+  let cachedStats = null;
+  let cachedStatsAt = 0;
+
+  async function getTaLockStatus() {
+    try {
+      const info = await docker.getContainer(TA_LOCK_CONTAINER).inspect();
+      const running = Boolean(info?.State?.Running);
+      if (running) {
+        return {
+          locked: true,
+          container: TA_LOCK_CONTAINER,
+          reason: "TA AI (Qwen4) Active — Minecraft Start Locked",
+        };
+      }
+      return { locked: false, container: TA_LOCK_CONTAINER, reason: null };
+    } catch (err) {
+      if (err && (err.statusCode === 404 || err.status === 404)) {
+        return { locked: false, container: TA_LOCK_CONTAINER, reason: null };
+      }
+      return {
+        locked: false,
+        container: TA_LOCK_CONTAINER,
+        reason: null,
+        checkWarning: err?.message || "Unable to inspect TA lock container",
+      };
+    }
+  }
+
+  async function getServerSummary() {
+    const container = docker.getContainer(MC_CONTAINER);
+    const info = await container.inspect();
+    const running = Boolean(info?.State?.Running);
+    const healthStatus = info?.State?.Health?.Status || null;
+
+    let state = "Offline";
+    if (running) {
+      state = healthStatus === "starting" ? "Starting" : "Running";
+    }
+
+    const startedAt = running ? info?.State?.StartedAt || null : null;
+    const uptimeSeconds =
+      running && startedAt
+        ? Math.max(0, Math.floor((Date.now() - Date.parse(startedAt)) / 1000))
+        : 0;
+
+    let cpuPercent = 0;
+    let memUsedBytes = 0;
+    let memLimitBytes = info?.HostConfig?.Memory || DEFAULT_MEM_LIMIT_BYTES;
+
+    if (running) {
+      const now = Date.now();
+      if (!cachedStats || now - cachedStatsAt > 2000) {
+        try {
+          cachedStats = await container.stats({ stream: false });
+          cachedStatsAt = now;
+        } catch {
+          // Ignore transient stats errors while starting/stopping
+        }
+      }
+      if (cachedStats) {
+        cpuPercent = calcCpuPercent(cachedStats);
+        const mem = calcMemUsage(cachedStats);
+        memUsedBytes = mem.usedBytes;
+        if (mem.limitBytes > 0) {
+          memLimitBytes = mem.limitBytes;
+        }
+      }
+    } else {
+      cachedStats = null;
+      cachedStatsAt = 0;
+    }
+
+    return {
+      container: MC_CONTAINER,
+      state,
+      healthStatus,
+      startedAt,
+      uptimeSeconds,
+      cpuPercent,
+      memUsedBytes,
+      memLimitBytes,
+    };
+  }
+
+  async function startServer() {
+    const taLock = await getTaLockStatus();
+    if (taLock.locked) {
+      const err = new Error(taLock.reason);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const container = docker.getContainer(MC_CONTAINER);
+    const info = await container.inspect();
+    if (info?.State?.Running) {
+      return { alreadyRunning: true };
+    }
+    await container.start();
+    cachedStats = null;
+    return { started: true };
+  }
+
+  async function stopServer(rconSendFn) {
+    const container = docker.getContainer(MC_CONTAINER);
+    const info = await container.inspect();
+    if (!info?.State?.Running) {
+      return { alreadyStopped: true };
+    }
+    if (typeof rconSendFn === "function") {
+      try {
+        await rconSendFn("save-all");
+        await new Promise((r) => setTimeout(r, 1200));
+      } catch {
+        // RCON may not be listening yet if stopped during startup
+      }
+    }
+    await container.stop({ t: 45 });
+    cachedStats = null;
+    return { stopped: true };
+  }
+
+  async function restartServer(rconSendFn) {
+    const taLock = await getTaLockStatus();
+    if (taLock.locked) {
+      const err = new Error(taLock.reason);
+      err.statusCode = 409;
+      throw err;
+    }
+    await stopServer(rconSendFn);
+    const container = docker.getContainer(MC_CONTAINER);
+    await container.start();
+    cachedStats = null;
+    return { restarted: true };
+  }
+
+  async function createLogStream() {
+    const emitter = new EventEmitter();
+    const container = docker.getContainer(MC_CONTAINER);
+    const info = await container.inspect();
+    const isTty = Boolean(info?.Config?.Tty);
+
+    const stream = await container.logs({
+      follow: true,
+      stdout: true,
+      stderr: true,
+      tail: 200,
+      timestamps: false,
+    });
+
+    let lineBuf = "";
+    let frameBuf = Buffer.alloc(0);
+
+    function emitText(text) {
+      lineBuf += text;
+      const parts = lineBuf.split("\n");
+      lineBuf = parts.pop() || "";
+      for (const raw of parts) {
+        const clean = stripAnsiAndPrompt(raw);
+        if (clean) {
+          emitter.emit("line", clean);
+        }
+      }
+    }
+
+    stream.on("data", (chunk) => {
+      if (isTty) {
+        emitText(chunk.toString("utf8"));
+        return;
+      }
+      frameBuf = Buffer.concat([frameBuf, chunk]);
+      while (frameBuf.length >= 8) {
+        const payloadLen = frameBuf.readUInt32BE(4);
+        if (frameBuf.length < 8 + payloadLen) {
+          break;
+        }
+        const payload = frameBuf.subarray(8, 8 + payloadLen).toString("utf8");
+        frameBuf = frameBuf.subarray(8 + payloadLen);
+        emitText(payload);
+      }
+    });
+
+    stream.on("end", () => {
+      if (lineBuf.trim()) {
+        emitter.emit("line", stripAnsiAndPrompt(lineBuf));
+      }
+      emitter.emit("end");
+    });
+
+    stream.on("error", (err) => {
+      emitter.emit("error", err);
+    });
+
+    emitter.close = () => {
+      try {
+        stream.destroy();
+      } catch {
+        // Ignore destroy errors
+      }
+    };
+
+    return emitter;
+  }
+
+  return {
+    getTaLockStatus,
+    getServerSummary,
+    startServer,
+    stopServer,
+    restartServer,
+    createLogStream,
+  };
+}
+
+module.exports = {
+  MC_CONTAINER,
+  TA_LOCK_CONTAINER,
+  DEFAULT_MEM_LIMIT_BYTES,
+  createDockerService,
+};

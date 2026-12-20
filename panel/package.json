@@ -1,0 +1,17 @@
+{
+  "name": "mc-panel",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Lightweight control panel for Purpur Minecraft server on CT 712",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --no-warnings --test test/panel.test.js"
+  },
+  "dependencies": {
+    "dockerode": "^4.0.4",
+    "express": "^4.21.2",
+    "rcon-client": "^4.2.5",
+    "ws": "^8.18.0"
+  }
+}
