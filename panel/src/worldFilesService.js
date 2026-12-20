@@ -7,6 +7,7 @@ const fs = require("fs/promises");
 const path = require("path");
 const { promisify } = require("util");
 const { writeAtomic } = require("./mcDataService");
+const { assertValidSyntax } = require("./textValidation");
 
 const execFileAsync = promisify(execFile);
 
@@ -206,6 +207,18 @@ function inspectArchiveEntries(entries) {
     throw httpError("Archive contains multiple level.dat world folders", 400);
   }
   throw httpError("Archive must contain level.dat at root or inside a single top-level folder", 400);
+}
+
+async function extractArchive(archivePath, archiveKind, destDir) {
+  if (archiveKind === "tar.gz") {
+    await execFileAsync("tar", ["-xzf", archivePath, "-C", destDir]);
+    return;
+  }
+  if (process.platform === "win32") {
+    await execFileAsync("tar", ["-xf", archivePath, "-C", destDir]);
+    return;
+  }
+  await execFileAsync("unzip", ["-oq", archivePath, "-d", destDir]);
 }
 
 async function assertTreeSafeNoSymlinks(rootDir) {
@@ -489,18 +502,6 @@ function createWorldFilesService({
     return assembledPath;
   }
 
-  async function extractArchive(archivePath, archiveKind, destDir) {
-    if (archiveKind === "tar.gz") {
-      await execFileAsync("tar", ["-xzf", archivePath, "-C", destDir]);
-      return;
-    }
-    if (process.platform === "win32") {
-      await execFileAsync("tar", ["-xf", archivePath, "-C", destDir]);
-      return;
-    }
-    await execFileAsync("unzip", ["-oq", archivePath, "-d", destDir]);
-  }
-
   async function completeWorldUpload(uploadId, actorUsername = "admin", { onStep = () => {} } = {}) {
     const { uploadDir, meta } = await readUploadMeta(uploadId);
 
@@ -765,7 +766,7 @@ function createWorldFilesService({
     };
   }
 
-  async function writeScopedConfigFile(relPath, content) {
+  async function writeScopedConfigFile(relPath, content, { force = false } = {}) {
     if (typeof content !== "string") {
       throw httpError("Config content must be a string", 400);
     }
@@ -773,6 +774,7 @@ function createWorldFilesService({
       throw httpError("Config content exceeds 512 KB editor limit", 400);
     }
     const { cleanRel, targetResolved } = await resolveScopedConfigPath(relPath, { mustExist: true });
+    assertValidSyntax(cleanRel, content, force);
     await writeAtomic(targetResolved, content);
     const st = await fs.stat(targetResolved);
     return {
@@ -800,6 +802,10 @@ function createWorldFilesService({
 
 module.exports = {
   ALLOWED_SCOPED_CONFIG_FILES,
+  detectArchiveKind,
+  extractArchive,
+  assertTreeSafeNoSymlinks,
+  streamToFileWithLimit,
   listZipEntries,
   listTarGzEntries,
   inspectArchiveEntries,

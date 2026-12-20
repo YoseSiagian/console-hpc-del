@@ -738,22 +738,23 @@ test("Expanded server.properties, level-type escaping, banned players, and Live 
     assert.equal(grGet.status, 200);
     const grData = await grGet.json();
     assert.equal(grData.online, true);
-    assert.equal(grData.rules.find((r) => r.key === "keepInventory").enabled, false);
-    assert.equal(grData.rules.find((r) => r.key === "doFireTick").enabled, true);
+    assert.equal(grData.rules.find((r) => r.key === "keep_inventory").value, "false");
+    assert.equal(grData.rules.find((r) => r.key === "fire_spread_radius_around_player").value, "128");
+    assert.equal(grData.rules.find((r) => r.key === "pvp").value, null, "unknown answers are not guessed");
 
     const grSet1 = await fetch(`${baseUrl}/api/gamerules`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Cookie: cookie },
-      body: JSON.stringify({ rule: "keepInventory", enabled: true }),
+      body: JSON.stringify({ rule: "keep_inventory", value: "true" }),
     });
     assert.equal(grSet1.status, 200);
-    assert.equal((await grSet1.json()).enabled, true);
+    assert.equal((await grSet1.json()).value, "true");
     assert.equal(gameruleState["minecraft:keep_inventory"], "true");
 
     const grSet2 = await fetch(`${baseUrl}/api/gamerules`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Cookie: cookie },
-      body: JSON.stringify({ rule: "playersSleepingPercentage", enabled: true }),
+      body: JSON.stringify({ rule: "players_sleeping_percentage", value: 0 }),
     });
     assert.equal(grSet2.status, 200);
     assert.equal(gameruleState["minecraft:players_sleeping_percentage"], "0");

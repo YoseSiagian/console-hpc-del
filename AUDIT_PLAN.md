@@ -11,7 +11,9 @@
 
 ## Status
 
-**Phase 1 is done in the local copy (2026-12-20), not deployed.** Bugs 1 to 9 are fixed and covered by `panel/test/data-safety.test.js`. Line numbers below refer to the original code (the first git commit). Phases 2 to 4 are open.
+Phase 1 is done: bugs 1 to 9 are fixed and covered by `panel/test/data-safety.test.js`. Also done: bugs 10 to 15 and 18, a full file manager with trash (`files_manage` permission), and a searchable Server Config built from the settings Purpur 26.3 really reads (`panel/src/settingsCatalog.js`). Still open: bugs 16 and 17, and the rest of Phases 3 and 4. Line numbers below refer to the original code (the first git commit).
+
+Live setup: `ssh ta-vps`, folder `/home/yose/apps/minecraft-server`, container `mc-panel`, behind `mc-panel-cloudflared` (172.28.0.6). When updating Purpur to a new version, check `settingsCatalog.js` against the new jar.
 
 ### Before deploying Phase 1
 

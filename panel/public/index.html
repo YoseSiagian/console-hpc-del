@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MC Panel — Purpur 26.3</title>
-  <link rel="stylesheet" href="/styles.css?v=6" />
+  <link rel="stylesheet" href="/styles.css?v=7" />
 </head>
 <body>
   <div id="login-view" class="login-wrapper">
@@ -59,7 +59,10 @@
       <button type="button" id="job-close" class="btn btn-sm btn-ghost hidden">Tutup</button>
     </div>
 
-    <div id="toast" class="toast hidden"></div>
+    <div id="restart-banner" class="job-banner restart-banner hidden">
+      <span>Ada perubahan yang baru aktif setelah server direstart.</span>
+      <button type="button" id="btn-restart-now" class="btn btn-sm btn-warning">Restart sekarang</button>
+    </div>
 
     <nav id="nav-tabs" class="tabs">
       <button class="tab hidden" data-tab="dashboard" data-perm="view_dashboard">Dashboard</button>
@@ -67,7 +70,7 @@
       <button class="tab hidden" data-tab="players" data-perm="players_manage">Players &amp; Whitelist</button>
       <button class="tab hidden" data-tab="config" data-perm="config_edit,console_send">Server Config</button>
       <button class="tab hidden" data-tab="backups" data-perm="backup_manage">Backups</button>
-      <button class="tab hidden" data-tab="files" data-perm="backup_manage">Files &amp; World</button>
+      <button class="tab hidden" data-tab="files" data-perm="files_manage,backup_manage">Files &amp; World</button>
       <button class="tab hidden" data-tab="users" data-admin="true">Users &amp; Access</button>
       <button class="tab" data-tab="account">Account</button>
     </nav>
@@ -226,177 +229,26 @@
       </section>
 
       <section id="tab-config" class="tab-panel hidden">
-        <div id="gamerules-card" class="card hidden" style="margin-bottom: 14px;">
+        <div class="card">
           <div class="card-header">
-            <div>
-              <h2>Live Game Rules (Langsung Tanpa Restart)</h2>
-              <p class="muted small">Berlaku real-time saat <code>mc-server</code> Running via persistent RCON.</p>
+            <h2>Server Config</h2>
+            <div class="quick-actions">
+              <button type="button" id="cfg-raw" class="btn btn-sm btn-ghost">Edit server.properties</button>
+              <button type="button" id="cfg-refresh" class="btn btn-sm btn-ghost">Refresh</button>
             </div>
-            <button type="button" id="btn-refresh-gamerules" class="btn btn-sm btn-ghost">Refresh</button>
           </div>
-          <p id="gamerules-offline-note" class="muted small hidden">Server sedang offline. Nyalakan <code>mc-server</code> untuk melihat &amp; mengubah Live Game Rules.</p>
-          <div id="gamerules-grid" class="gamerules-grid"></div>
-        </div>
-
-        <div id="server-props-card" class="card hidden">
-          <div class="card-header">
-            <div>
-              <h2>server.properties</h2>
-              <p class="muted small">World disk usage: <strong id="world-size">0 MB</strong></p>
+          <input id="cfg-search" class="full-width" type="search" placeholder="Cari setting, misalnya pvp atau jarak pandang" aria-label="Cari setting" />
+          <div id="cfg-groups" class="cfg-groups"></div>
+          <p id="cfg-offline" class="notice hidden">Server sedang mati. Setting yang redup hanya bisa diubah saat server menyala.</p>
+          <p id="cfg-loading" class="muted hidden" role="status">Membaca setting dari server...</p>
+          <div id="cfg-list"></div>
+          <div id="cfg-savebar" class="cfg-savebar hidden">
+            <span id="cfg-savebar-text" role="status"></span>
+            <div class="quick-actions">
+              <button type="button" id="cfg-discard" class="btn btn-ghost">Batalkan</button>
+              <button type="button" id="cfg-save" class="btn btn-primary">Simpan</button>
             </div>
-            <span id="restart-reminder" class="badge badge-warn hidden">Restart mc-server untuk menerapkan perubahan</span>
           </div>
-          <form id="config-form">
-            <fieldset class="config-section">
-              <legend>World &amp; Performa</legend>
-              <div class="config-grid">
-                <label>
-                  <span>Render / View Distance Server (2–32)</span>
-                  <input name="view-distance" type="number" min="2" max="32" required />
-                </label>
-                <label>
-                  <span>Simulation Distance (2–32)</span>
-                  <input name="simulation-distance" type="number" min="2" max="32" required />
-                </label>
-                <label>
-                  <span>Level Seed (opsional)</span>
-                  <input name="level-seed" type="text" maxlength="100" placeholder="Kosongkan untuk seed acak" />
-                </label>
-                <label>
-                  <span>Level Type</span>
-                  <select name="level-type">
-                    <option value="minecraft:normal">minecraft:normal</option>
-                    <option value="minecraft:flat">minecraft:flat</option>
-                    <option value="minecraft:amplified">minecraft:amplified</option>
-                    <option value="minecraft:large_biomes">minecraft:large_biomes</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Allow Nether</span>
-                  <select name="allow-nether">
-                    <option value="true">true</option>
-                    <option value="false">false</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Spawn Protection (0–256)</span>
-                  <input name="spawn-protection" type="number" min="0" max="256" required />
-                </label>
-              </div>
-            </fieldset>
-
-            <fieldset class="config-section">
-              <legend>Gameplay &amp; Dunia</legend>
-              <div class="config-grid">
-                <label>
-                  <span>Difficulty</span>
-                  <select name="difficulty">
-                    <option value="peaceful">peaceful</option>
-                    <option value="easy">easy</option>
-                    <option value="normal">normal</option>
-                    <option value="hard">hard</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Default Gamemode</span>
-                  <select name="gamemode">
-                    <option value="survival">survival</option>
-                    <option value="creative">creative</option>
-                    <option value="adventure">adventure</option>
-                    <option value="spectator">spectator</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Force Gamemode</span>
-                  <select name="force-gamemode">
-                    <option value="false">false</option>
-                    <option value="true">true</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Hardcore</span>
-                  <select name="hardcore">
-                    <option value="false">false</option>
-                    <option value="true">true</option>
-                  </select>
-                </label>
-                <label>
-                  <span>PvP</span>
-                  <select name="pvp">
-                    <option value="true">true</option>
-                    <option value="false">false</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Allow Flight (Elytra / Creative)</span>
-                  <select name="allow-flight">
-                    <option value="false">false</option>
-                    <option value="true">true</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Spawn Monsters</span>
-                  <select name="spawn-monsters">
-                    <option value="true">true</option>
-                    <option value="false">false</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Spawn Animals</span>
-                  <select name="spawn-animals">
-                    <option value="true">true</option>
-                    <option value="false">false</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Spawn NPCs (Villagers)</span>
-                  <select name="spawn-npcs">
-                    <option value="true">true</option>
-                    <option value="false">false</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Enable Command Block</span>
-                  <select name="enable-command-block">
-                    <option value="false">false</option>
-                    <option value="true">true</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Max Players (1–100)</span>
-                  <input name="max-players" type="number" min="1" max="100" required />
-                </label>
-                <label>
-                  <span>MOTD</span>
-                  <input name="motd" type="text" maxlength="120" required />
-                </label>
-              </div>
-            </fieldset>
-
-            <fieldset class="config-section">
-              <legend>Akses</legend>
-              <div class="config-grid">
-                <label>
-                  <span>Whitelist Enabled</span>
-                  <select name="white-list">
-                    <option value="false">false (Bebas Masuk)</option>
-                    <option value="true">true (Wajib Whitelist)</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Enforce Whitelist</span>
-                  <select name="enforce-whitelist">
-                    <option value="false">false</option>
-                    <option value="true">true</option>
-                  </select>
-                </label>
-              </div>
-            </fieldset>
-
-            <div class="config-actions">
-              <button type="submit" class="btn btn-primary">Save Properties</button>
-            </div>
-          </form>
         </div>
       </section>
 
@@ -459,6 +311,69 @@
       </section>
 
       <section id="tab-files" class="tab-panel hidden">
+        <div id="fm-card" class="card hidden" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <h2>File Manager</h2>
+            <div class="quick-actions">
+              <button type="button" id="fm-open-trash" class="btn btn-sm btn-ghost">Sampah</button>
+              <button type="button" id="fm-reload" class="btn btn-sm btn-ghost">Refresh</button>
+            </div>
+          </div>
+          <div class="quick-actions fm-shortcuts">
+            <span class="muted small">Pintasan:</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-fm-go="plugins">plugins</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-fm-go="world">world</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-fm-go="world/datapacks">datapacks</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-fm-go="config">config</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-fm-go="logs">logs</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-fm-edit="server.properties">server.properties</button>
+          </div>
+          <div class="fm-bar">
+            <nav id="fm-crumbs" class="fm-crumbs" aria-label="Lokasi folder"></nav>
+            <input id="fm-search" type="search" placeholder="Cari nama file" aria-label="Cari nama file" />
+          </div>
+          <p id="fm-notice" class="notice hidden"></p>
+          <div id="fm-clipboard" class="fm-strip hidden">
+            <span id="fm-clipboard-text"></span>
+            <button type="button" id="fm-paste" class="btn btn-sm btn-primary">Tempel di sini</button>
+            <button type="button" id="fm-paste-cancel" class="btn btn-sm btn-ghost">Batal</button>
+          </div>
+          <div id="fm-actions" class="quick-actions">
+            <button type="button" id="fm-upload-files" class="btn btn-sm btn-primary">Upload file</button>
+            <button type="button" id="fm-upload-folder" class="btn btn-sm btn-ghost">Upload folder</button>
+            <button type="button" id="fm-new-folder" class="btn btn-sm btn-ghost">Folder baru</button>
+            <button type="button" id="fm-new-file" class="btn btn-sm btn-ghost">File baru</button>
+          </div>
+          <div id="fm-selection" class="quick-actions hidden">
+            <strong id="fm-selection-count" class="small"></strong>
+            <button type="button" id="fm-sel-copy" class="btn btn-sm btn-ghost">Salin</button>
+            <button type="button" id="fm-sel-move" class="btn btn-sm btn-ghost">Pindahkan</button>
+            <button type="button" id="fm-sel-delete" class="btn btn-sm btn-danger">Hapus</button>
+            <button type="button" id="fm-sel-clear" class="btn btn-sm btn-ghost">Batal pilih</button>
+          </div>
+          <div id="fm-trash-actions" class="quick-actions hidden">
+            <button type="button" id="fm-leave-trash" class="btn btn-sm btn-ghost">Kembali ke file</button>
+            <button type="button" id="fm-empty-trash" class="btn btn-sm btn-danger">Kosongkan Sampah</button>
+          </div>
+          <div id="fm-upload" class="progress-wrap hidden">
+            <div class="progress-track"><div id="fm-upload-bar" class="progress-bar" style="width: 0%;"></div></div>
+            <div class="quick-actions">
+              <span id="fm-upload-text" class="muted small" role="status"></span>
+              <button type="button" id="fm-upload-cancel" class="btn btn-sm btn-ghost">Batal</button>
+            </div>
+          </div>
+          <div class="fm-table">
+            <div id="fm-head" class="fm-row fm-head muted small">
+              <input id="fm-select-all" type="checkbox" aria-label="Pilih semua" />
+              <span>Nama</span><span class="fm-size">Ukuran</span><span class="fm-date">Diubah</span><span></span>
+            </div>
+            <div id="fm-list"></div>
+          </div>
+          <input id="fm-input-files" type="file" multiple hidden />
+          <input id="fm-input-folder" type="file" webkitdirectory hidden />
+        </div>
+
+        <div id="files-shortcuts">
         <div class="players-grid" style="margin-bottom: 14px;">
           <div class="card">
             <div class="card-header">
@@ -515,18 +430,10 @@
         </div>
 
         <div class="card">
-          <div class="card-header">
-            <div>
-              <h2>Scoped Config File Editor</h2>
-              <p class="muted small">Editor aman terbatas hanya untuk file konfigurasi Purpur / Paper / Spigot / Bukkit yang tersedia.</p>
-            </div>
-            <div class="quick-actions">
-              <select id="scoped-config-select"></select>
-              <button type="button" id="btn-reload-scoped-config" class="btn btn-sm btn-ghost">Load</button>
-              <button type="button" id="btn-save-scoped-config" class="btn btn-sm btn-primary">Save Config</button>
-            </div>
-          </div>
-          <textarea id="scoped-config-editor" class="code-editor" spellcheck="false" placeholder="Pilih file konfigurasi untuk diedit..."></textarea>
+          <h2 class="card-title">Edit Cepat Config Server</h2>
+          <p class="muted small">File Purpur, Paper, Spigot dan Bukkit. Penulisan dicek dulu sebelum disimpan.</p>
+          <div id="quick-configs" class="quick-actions"></div>
+        </div>
         </div>
       </section>
 
@@ -612,6 +519,40 @@
     </main>
   </div>
 
-  <script src="/app.js?v=6"></script>
+  <div id="toast" class="toast hidden" role="status"></div>
+  <div id="fm-menu" class="fm-menu hidden"></div>
+
+  <dialog id="ask-dialog" class="ask-dialog">
+    <form method="dialog">
+      <h2 id="ask-title"></h2>
+      <p id="ask-text"></p>
+      <input id="ask-input" type="text" autocomplete="off" aria-labelledby="ask-title" />
+      <div class="quick-actions ask-actions">
+        <button type="button" id="ask-cancel" class="btn btn-ghost"></button>
+        <button type="submit" id="ask-confirm" class="btn" value="yes"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="editor-dialog" class="editor-dialog" aria-labelledby="editor-title">
+    <header class="editor-head">
+      <div class="editor-name">
+        <strong id="editor-title"></strong>
+        <span id="editor-dirty" class="badge badge-warn hidden">Belum disimpan</span>
+        <span id="editor-note" class="muted small"></span>
+      </div>
+      <div class="quick-actions">
+        <button type="button" id="editor-save" class="btn btn-primary">Simpan</button>
+        <button type="button" id="editor-close" class="btn btn-ghost">Tutup</button>
+      </div>
+    </header>
+    <p id="editor-error" class="error-text hidden" role="alert"></p>
+    <div id="editor-body" class="editor-body"></div>
+  </dialog>
+
+  <script src="/vendor/editor.js?v=1" defer></script>
+  <script src="/app.js?v=7" defer></script>
+  <script src="/files.js?v=7" defer></script>
+  <script src="/settings.js?v=7" defer></script>
 </body>
 </html>

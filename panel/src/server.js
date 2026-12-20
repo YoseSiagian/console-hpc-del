@@ -15,108 +15,25 @@ const { createMcDataService } = require("./mcDataService");
 const { createBackupService } = require("./backupService");
 const { createJobService } = require("./jobService");
 const { createWorldFilesService } = require("./worldFilesService");
+const { MAX_EDIT_BYTES, createFileManagerService } = require("./fileManagerService");
+const { GROUPS, PROPERTIES, GAMERULES } = require("./settingsCatalog");
 
 const PANEL_USERNAME_RE = /^[A-Za-z0-9_.-]{3,32}$/;
 const VALID_GAMEMODES = new Set(["survival", "creative", "adventure", "spectator"]);
 
-const LIVE_GAMERULES = [
-  {
-    key: "keepInventory",
-    mcRule: "minecraft:keep_inventory",
-    aliases: ["keepinventory", "keep_inventory", "minecraft:keep_inventory"],
-    label: "Keep Inventory",
-    description: "Simpan item saat mati (keep_inventory)",
-    kind: "bool",
-    onValue: "true",
-    offValue: "false",
-  },
-  {
-    key: "playersSleepingPercentage",
-    mcRule: "minecraft:players_sleeping_percentage",
-    aliases: [
-      "playerssleepingpercentage",
-      "players_sleeping_percentage",
-      "minecraft:players_sleeping_percentage",
-    ],
-    label: "1-Player Sleep",
-    description: "Tidur cukup 1 pemain (0 = ON, 100 = OFF)",
-    kind: "int_toggle",
-    onValue: "0",
-    offValue: "100",
-    isEnabled: (rawVal) => Number(rawVal) === 0,
-  },
-  {
-    key: "mobGriefing",
-    mcRule: "minecraft:mob_griefing",
-    aliases: ["mobgriefing", "mob_griefing", "minecraft:mob_griefing"],
-    label: "Mob Griefing",
-    description: "Mob dapat mengubah/merusak blok (mob_griefing)",
-    kind: "bool",
-    onValue: "true",
-    offValue: "false",
-  },
-  {
-    key: "doDaylightCycle",
-    mcRule: "minecraft:advance_time",
-    aliases: ["dodaylightcycle", "advance_time", "minecraft:advance_time"],
-    label: "Daylight Cycle",
-    description: "Siklus siang-malam berjalan (advance_time)",
-    kind: "bool",
-    onValue: "true",
-    offValue: "false",
-  },
-  {
-    key: "doWeatherCycle",
-    mcRule: "minecraft:advance_weather",
-    aliases: ["doweathercycle", "advance_weather", "minecraft:advance_weather"],
-    label: "Weather Cycle",
-    description: "Cuaca berubah otomatis (advance_weather)",
-    kind: "bool",
-    onValue: "true",
-    offValue: "false",
-  },
-  {
-    key: "doFireTick",
-    mcRule: "minecraft:fire_spread_radius_around_player",
-    aliases: [
-      "dofiretick",
-      "fire_spread_radius_around_player",
-      "minecraft:fire_spread_radius_around_player",
-    ],
-    label: "Fire Spread",
-    description: "Api menyebar di sekitar pemain (128 = ON, 0 = OFF)",
-    kind: "int_toggle",
-    onValue: "128",
-    offValue: "0",
-    isEnabled: (rawVal) => Number(rawVal) > 0,
-  },
-];
-
 function findGameruleSpec(name) {
-  if (typeof name !== "string") return null;
-  const norm = name.trim().toLowerCase();
-  return (
-    LIVE_GAMERULES.find(
-      (r) => r.key.toLowerCase() === norm || r.aliases.includes(norm)
-    ) || null
-  );
+  const key = String(name || "").trim().toLowerCase().replace(/^minecraft:/, "");
+  return GAMERULES.find((r) => r.key === key) || null;
 }
 
+// Returns null when the server did not answer with a value of the expected kind.
 function parseGameruleResponse(output, spec) {
-  const str = String(output || "").trim();
-  const match =
-    str.match(/(?:set to:|currently:)\s*([^\s.]+)/i) ||
-    str.match(/\b(true|false|-?\d+)\s*$/i);
-  const rawValue = match ? match[1] : null;
-  if (rawValue === null) {
-    return { rawValue: null, enabled: null };
-  }
-  const enabled =
-    spec.kind === "bool"
-      ? rawValue.toLowerCase() === "true"
-      : spec.isEnabled(rawValue);
-  return { rawValue, enabled };
+  const value = String(output || "").trim().match(/(?:set to:|currently:)\s*(\S+)/i)?.[1].replace(/\.$/, "");
+  const valid = spec.type === "bool" ? /^(true|false)$/ : /^-?\d+$/;
+  return value && valid.test(value) ? value : null;
 }
+
+const GAMERULE_CACHE_MS = 30_000;
 
 function asyncRoute(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -182,6 +99,23 @@ function createApp(deps = {}) {
       backupService,
     });
 
+  // Remembers edits that a running server only picks up after a restart.
+  let restartNeededSince = 0;
+  const markRestartNeeded = () => {
+    restartNeededSince = Date.now();
+  };
+  const needsRestart = (server) =>
+    server.state !== "Offline" && restartNeededSince > (Date.parse(server.startedAt) || 0);
+
+  const fileManager = createFileManagerService({
+    mcDataDir,
+    dockerService,
+    backupService,
+    onChange: (rel) => {
+      if (/^(plugins|config)\/|^[^/]+\.(yml|jar|properties)$/.test(rel)) markRestartNeeded();
+    },
+  });
+
   const jobService = deps.jobService || createJobService();
 
   // With ?background=1 the response returns at once and the browser follows the job,
@@ -198,7 +132,7 @@ function createApp(deps = {}) {
   }
 
   function assertServerMayStart() {
-    if (typeof backupService.blocksServerStart === "function" && backupService.blocksServerStart()) {
+    if (backupService.blocksServerStart?.() || jobService.getCurrent()) {
       const err = new Error("A backup or world change is still running. Start the server when it is done.");
       err.statusCode = 409;
       throw err;
@@ -209,6 +143,8 @@ function createApp(deps = {}) {
     typeof auth.requireAnyPermission === "function"
       ? auth.requireAnyPermission(["config_edit", "console_send"])
       : auth.requirePermission("config_edit");
+
+  const requireJobs = auth.requireAnyPermission(["backup_manage", "files_manage"]);
 
   const app = express();
   app.set("trust proxy", isTrustedProxy);
@@ -278,6 +214,7 @@ function createApp(deps = {}) {
       res.json({
         server,
         taLock,
+        restartNeeded: needsRestart(server),
         players,
         tps,
         whitelistEnabled,
@@ -620,8 +557,10 @@ function createApp(deps = {}) {
       ]);
       res.json({
         config,
+        groups: GROUPS,
+        properties: PROPERTIES.map(({ liveCommand, ...spec }) => ({ ...spec, live: Boolean(liveCommand) })),
         worldSizeBytes,
-        restartRequired: summary.state !== "Offline",
+        restartRequired: needsRestart(summary),
       });
     })
   );
@@ -631,67 +570,64 @@ function createApp(deps = {}) {
     auth.requireAuth,
     auth.requirePermission("config_edit"),
     asyncRoute(async (req, res) => {
-      const config = await mcDataService.updateConfig(req.body?.config || req.body);
+      const changes = await mcDataService.findConfigChanges(req.body?.config || req.body);
       const summary = await dockerService.getServerSummary();
-      res.json({
-        ok: true,
-        config,
-        restartRequired: summary.state !== "Offline",
-      });
+      // Some commands make the server rewrite server.properties from memory, which would drop
+      // other saved changes. So keep a copy, run the commands, and write the file last.
+      const raw = await mcDataService.readRawProperties();
+      let appliedLive = 0;
+      if (summary.state === "Running") {
+        for (const { key, liveCommand } of PROPERTIES) {
+          if (!liveCommand || !(key in changes)) continue;
+          try {
+            await rconService.sendCommand(liveCommand(changes[key]));
+            appliedLive += 1;
+          } catch {
+            // It is still saved below and applies after a restart
+          }
+        }
+        if (appliedLive > 0) await new Promise((r) => setTimeout(r, 200));
+      }
+      if (Object.keys(changes).length > appliedLive) markRestartNeeded();
+      const config = await mcDataService.updateConfig(changes, { raw });
+      res.json({ ok: true, config, changed: Object.keys(changes), restartRequired: needsRestart(summary) });
     })
   );
 
-  // Live Game Rules (via persistent RCON)
+  // Live game rules (over RCON). Reading them all takes a few seconds, so keep them briefly.
+  let gameruleCache = null;
+
+  async function readGamerules(startedAt, refresh) {
+    const fresh =
+      gameruleCache &&
+      gameruleCache.startedAt === startedAt &&
+      Date.now() - gameruleCache.at < GAMERULE_CACHE_MS;
+    if (!fresh || refresh) {
+      const values = {};
+      for (const spec of GAMERULES) {
+        values[spec.key] = parseGameruleResponse(
+          await rconService.sendCommand(`gamerule minecraft:${spec.key}`),
+          spec
+        );
+      }
+      gameruleCache = { startedAt, at: Date.now(), values };
+    }
+    return gameruleCache.values;
+  }
+
   app.get(
     "/api/gamerules",
     auth.requireAuth,
     requireConfigOrConsole,
     asyncRoute(async (req, res) => {
       const summary = await dockerService.getServerSummary();
-      if (summary.state !== "Running") {
-        return res.json({
-          online: false,
-          rules: LIVE_GAMERULES.map((r) => ({
-            key: r.key,
-            mcRule: r.mcRule,
-            label: r.label,
-            description: r.description,
-            kind: r.kind,
-            enabled: null,
-            rawValue: null,
-          })),
-        });
-      }
-
-      const rules = [];
-      for (const spec of LIVE_GAMERULES) {
-        try {
-          const out = await rconService.sendCommand(`gamerule ${spec.mcRule}`);
-          const parsed = parseGameruleResponse(out, spec);
-          rules.push({
-            key: spec.key,
-            mcRule: spec.mcRule,
-            label: spec.label,
-            description: spec.description,
-            kind: spec.kind,
-            enabled: parsed.enabled,
-            rawValue: parsed.rawValue,
-          });
-        } catch (err) {
-          rules.push({
-            key: spec.key,
-            mcRule: spec.mcRule,
-            label: spec.label,
-            description: spec.description,
-            kind: spec.kind,
-            enabled: null,
-            rawValue: null,
-            error: err.message,
-          });
-        }
-      }
-
-      return res.json({ online: true, rules });
+      const online = summary.state === "Running";
+      const values = online ? await readGamerules(summary.startedAt, req.query.refresh === "1") : {};
+      res.json({
+        online,
+        groups: GROUPS,
+        rules: GAMERULES.map((spec) => ({ ...spec, value: values[spec.key] ?? null })),
+      });
     })
   );
 
@@ -700,57 +636,105 @@ function createApp(deps = {}) {
     auth.requireAuth,
     requireConfigOrConsole,
     asyncRoute(async (req, res) => {
-      const spec = findGameruleSpec(req.body?.rule || req.body?.key);
+      const spec = findGameruleSpec(req.body?.rule);
       if (!spec) {
         return res.status(400).json({ error: "Unsupported gamerule key" });
       }
+      const value = String(req.body?.value ?? "").trim().toLowerCase();
+      if (spec.type === "bool" && value !== "true" && value !== "false") {
+        return res.status(400).json({ error: `${spec.key} must be true or false` });
+      }
+      if (spec.type === "int" && (!/^\d{1,10}$/.test(value) || Number(value) > spec.max)) {
+        return res.status(400).json({ error: `${spec.key} must be a whole number from 0 to ${spec.max}` });
+      }
       const summary = await dockerService.getServerSummary();
       if (summary.state !== "Running") {
-        return res.status(409).json({
-          error: "Server must be Running to apply live game rules.",
+        return res.status(409).json({ error: "Start the server to change game rules." });
+      }
+      const output = await rconService.sendCommand(`gamerule minecraft:${spec.key} ${value}`);
+      const saved = parseGameruleResponse(output, spec);
+      if (saved === null) {
+        return res.status(502).json({ error: `The server refused this change: ${output || "no answer"}` });
+      }
+      if (gameruleCache) gameruleCache.values[spec.key] = saved;
+      return res.json({ ok: true, key: spec.key, value: saved });
+    })
+  );
+
+  // File manager for the whole Minecraft folder (files_manage)
+  const requireFiles = [auth.requireAuth, auth.requirePermission("files_manage")];
+  const fmRoute = (handler) => [
+    ...requireFiles,
+    asyncRoute(async (req, res) => res.json({ ok: true, ...(await handler(req)) })),
+  ];
+
+  app.get("/api/fm/list", fmRoute((req) => fileManager.list(req.query.path)));
+  app.get("/api/fm/search", fmRoute((req) => fileManager.search(req.query.path, req.query.q)));
+  app.get("/api/fm/content", fmRoute((req) => fileManager.readText(req.query.path)));
+  app.put(
+    "/api/fm/content",
+    ...requireFiles,
+    express.text({ type: () => true, limit: MAX_EDIT_BYTES }),
+    asyncRoute(async (req, res) => {
+      const result = await fileManager.writeText(
+        req.query.path,
+        typeof req.body === "string" ? req.body : "",
+        { version: req.query.version, force: req.query.force === "1" }
+      );
+      res.json({ ok: true, ...result });
+    })
+  );
+  app.post("/api/fm/create", fmRoute((req) => fileManager.createEntry(req.body?.path, req.body?.type)));
+  app.post("/api/fm/move", fmRoute((req) => fileManager.move(req.body?.items)));
+  app.post("/api/fm/delete", fmRoute((req) => fileManager.remove(req.body?.paths, req.user.username)));
+  app.post(
+    "/api/fm/copy",
+    ...requireFiles,
+    asyncRoute((req, res) => runLongTask(req, res, "file-copy", () => fileManager.copy(req.body?.items)))
+  );
+  app.post(
+    "/api/fm/extract",
+    ...requireFiles,
+    asyncRoute((req, res) =>
+      runLongTask(req, res, "file-extract", (onStep) => fileManager.extract(req.body?.path, { onStep }))
+    )
+  );
+  app.put(
+    "/api/fm/upload",
+    fmRoute((req) =>
+      fileManager.uploadChunk({
+        path: req.query.path,
+        uploadId: req.query.uploadId,
+        offset: req.query.offset,
+        size: req.query.size,
+        overwrite: req.query.overwrite === "1",
+        actor: req.user.username,
+        stream: req,
+      })
+    )
+  );
+  app.delete("/api/fm/upload/:id", fmRoute((req) => fileManager.cancelUpload(req.params.id)));
+  app.get("/api/fm/trash", fmRoute(() => fileManager.listTrash()));
+  app.post("/api/fm/trash/:id/restore", fmRoute((req) => fileManager.restoreFromTrash(req.params.id)));
+  app.delete("/api/fm/trash/:id", fmRoute((req) => fileManager.purgeTrash(req.params.id)));
+  app.delete("/api/fm/trash", fmRoute(() => fileManager.purgeTrash()));
+  app.get(
+    "/api/fm/download",
+    ...requireFiles,
+    asyncRoute(async (req, res, next) => {
+      const item = await fileManager.openDownload(req.query.path);
+      if (item.kind === "file") {
+        return res.download(item.abs, item.name, { dotfiles: "allow" }, (err) => {
+          if (err && !res.headersSent) next(err);
         });
       }
-
-      let targetVal;
-      if (typeof req.body?.enabled === "boolean") {
-        targetVal = req.body.enabled ? spec.onValue : spec.offValue;
-      } else if (req.body?.enabled === "true" || req.body?.enabled === "false") {
-        targetVal = req.body.enabled === "true" ? spec.onValue : spec.offValue;
-      } else if (req.body?.value !== undefined) {
-        if (spec.kind === "bool") {
-          const v = String(req.body.value).trim().toLowerCase();
-          if (v !== "true" && v !== "false") {
-            return res.status(400).json({ error: `${spec.key} requires true or false` });
-          }
-          targetVal = v;
-        } else {
-          const num = Number(req.body.value);
-          if (!Number.isInteger(num) || num < 0 || num > 1024) {
-            return res.status(400).json({ error: `${spec.key} requires integer 0..1024` });
-          }
-          targetVal = String(num);
-        }
-      } else {
-        return res.status(400).json({ error: "Missing enabled boolean or value" });
-      }
-
-      const output = await rconService.sendCommand(`gamerule ${spec.mcRule} ${targetVal}`);
-      const parsed = parseGameruleResponse(output, spec);
-      const resultEnabled =
-        parsed.enabled !== null
-          ? parsed.enabled
-          : spec.kind === "bool"
-          ? targetVal === "true"
-          : spec.isEnabled(targetVal);
-
-      return res.json({
-        ok: true,
-        key: spec.key,
-        mcRule: spec.mcRule,
-        enabled: resultEnabled,
-        rawValue: parsed.rawValue ?? targetVal,
-        output,
-      });
+      res.attachment(item.name);
+      const tar = item.start();
+      // Cut the connection on failure, so a broken archive is not mistaken for a complete one.
+      tar.on("error", () => res.destroy());
+      tar.on("close", (code) => (code === 0 ? res.end() : res.destroy()));
+      res.on("close", () => tar.kill());
+      return tar.stdout.pipe(res, { end: false });
     })
   );
 
@@ -838,6 +822,7 @@ function createApp(deps = {}) {
         filename,
         stream: req,
       });
+      markRestartNeeded();
       res.json({ ok: true, ...result });
     })
   );
@@ -848,6 +833,7 @@ function createApp(deps = {}) {
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
       const result = await worldFilesService.deletePlugin(req.params.filename);
+      markRestartNeeded();
       res.json({ ok: true, ...result });
     })
   );
@@ -879,8 +865,10 @@ function createApp(deps = {}) {
     asyncRoute(async (req, res) => {
       const result = await worldFilesService.writeScopedConfigFile(
         req.body?.path,
-        req.body?.content
+        req.body?.content,
+        { force: req.body?.force === true }
       );
+      markRestartNeeded();
       res.json(result);
     })
   );
@@ -889,7 +877,7 @@ function createApp(deps = {}) {
   app.get(
     "/api/jobs/current",
     auth.requireAuth,
-    auth.requirePermission("backup_manage"),
+    requireJobs,
     (req, res) => {
       res.json({ job: jobService.getCurrent() });
     }
@@ -898,7 +886,7 @@ function createApp(deps = {}) {
   app.get(
     "/api/jobs/:id",
     auth.requireAuth,
-    auth.requirePermission("backup_manage"),
+    requireJobs,
     (req, res) => {
       const job = jobService.get(req.params.id);
       if (!job) {
@@ -1088,7 +1076,7 @@ function createApp(deps = {}) {
     return res.json({ ok: true });
   });
 
-  const NO_CACHE_ASSETS = new Set(["index.html", "app.js", "styles.css"]);
+  const NO_CACHE_ASSETS = new Set(["index.html", "app.js", "files.js", "settings.js", "styles.css"]);
   app.use(
     express.static(path.join(__dirname, "../public"), {
       etag: false,
@@ -1110,7 +1098,7 @@ function createApp(deps = {}) {
     if (status >= 500) {
       console.error("[mc-panel error]", err);
     }
-    res.status(status).json({ error: message });
+    res.status(status).json({ error: message, ...(err?.details || {}) });
   });
 
   return {
@@ -1243,7 +1231,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  LIVE_GAMERULES,
   findGameruleSpec,
   parseGameruleResponse,
   createApp,

@@ -13,7 +13,8 @@ const PERM_LABELS = {
   console_send: "Kirim Command RCON & Game Rules",
   players_manage: "Kelola Pemain (Gamemode, TP, Ban, OP, Whitelist)",
   config_edit: "Edit server.properties & Game Rules",
-  backup_manage: "Kelola Backup, Upload World, Plugins & Files",
+  backup_manage: "Kelola Backup, Upload World & Plugins",
+  files_manage: "File Manager (akses penuh, setara admin server)",
 };
 
 const PRESETS = {
@@ -34,36 +35,16 @@ const JOB_LABELS = {
   restore: "Restore world",
   "world-upload": "Pemasangan world",
   "world-reset": "Reset world",
+  "file-copy": "Menyalin file",
+  "file-extract": "Mengekstrak arsip",
 };
-
-const CONFIG_FIELD_KEYS = [
-  "view-distance",
-  "simulation-distance",
-  "level-seed",
-  "level-type",
-  "allow-nether",
-  "spawn-protection",
-  "difficulty",
-  "gamemode",
-  "force-gamemode",
-  "hardcore",
-  "pvp",
-  "allow-flight",
-  "spawn-monsters",
-  "spawn-animals",
-  "spawn-npcs",
-  "enable-command-block",
-  "max-players",
-  "motd",
-  "white-list",
-  "enforce-whitelist",
-];
 
 let currentUser = null;
 let statusTimer = null;
 let consoleWs = null;
 let toastTimer = null;
 let lastServerState = "Offline";
+let lastPlayers = [];
 let lastOpsSet = new Set();
 let activeUploadController = null;
 
@@ -77,19 +58,65 @@ function hasAnyPerm(perms) {
   return perms.some((p) => hasPerm(p));
 }
 
+// Builds an element: h("button", { className: "btn", onclick }, "Text")
+function h(tag, props, ...children) {
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...children.filter((c) => c !== null && c !== undefined && c !== ""));
+  return el;
+}
+
+// Resolves to true (or the typed text when `input` is given), or null when cancelled.
+function ask({ title, text = "", input, placeholder = "", confirm = "OK", cancel = "Batal", danger = false }) {
+  const dialog = $("#ask-dialog");
+  const field = $("#ask-input");
+  $("#ask-title").textContent = title;
+  $("#ask-text").textContent = text;
+  $("#ask-text").classList.toggle("hidden", !text);
+  field.classList.toggle("hidden", input === undefined);
+  field.value = input ?? "";
+  field.placeholder = placeholder;
+  $("#ask-cancel").textContent = cancel;
+  $("#ask-confirm").textContent = confirm;
+  $("#ask-confirm").className = `btn ${danger ? "btn-danger" : "btn-primary"}`;
+  dialog.returnValue = "";
+  dialog.showModal();
+  if (input !== undefined) {
+    const dot = field.value.lastIndexOf(".");
+    field.focus();
+    field.setSelectionRange(0, dot > 0 ? dot : field.value.length);
+  } else {
+    $(danger ? "#ask-cancel" : "#ask-confirm").focus();
+  }
+  return new Promise((resolve) => {
+    dialog.addEventListener(
+      "close",
+      () => {
+        const yes = dialog.returnValue === "yes";
+        resolve(yes ? (input === undefined ? true : field.value.trim() || null) : null);
+      },
+      { once: true }
+    );
+  });
+}
+
+$("#ask-cancel").addEventListener("click", () => $("#ask-dialog").close());
+
 function showToast(message, isError = false) {
   const el = $("#toast");
   el.textContent = message;
-  el.style.borderColor = isError ? "#ef4444" : "#3b82f6";
+  el.classList.toggle("toast-error", isError);
   el.classList.remove("hidden");
+  // A modal dialog covers everything outside it, so show the message inside the open one.
+  ($("dialog[open]") || document.body).appendChild(el);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"), 4500);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), isError ? 8000 : 4500);
 }
 
 function formatBytes(bytes) {
-  if (!bytes || bytes <= 0) return "0 MB";
+  if (!bytes || bytes <= 0) return "0 KB";
   const gib = 1024 * 1024 * 1024;
   const mib = 1024 * 1024;
+  if (bytes < mib) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   if (bytes >= gib) return `${(bytes / gib).toFixed(2)} GiB`;
   return `${(bytes / mib).toFixed(1)} MB`;
 }
@@ -340,6 +367,10 @@ $$(".btn-copy").forEach((btn) => {
 });
 
 function renderOnlinePlayersInteractive(ul, list, serverState, opsSet, onAfterAction) {
+  // Rebuilding on every refresh would reset a menu the user is choosing from.
+  const signature = JSON.stringify([list, serverState, [...opsSet], hasPerm("players_manage")]);
+  if (ul.dataset.signature === signature) return;
+  ul.dataset.signature = signature;
   ul.innerHTML = "";
   if (!list || list.length === 0) {
     const li = document.createElement("li");
@@ -556,7 +587,16 @@ function updateWhitelistStatusUi(whitelistEnabled) {
 
 function renderStatus(data) {
   const { server, taLock, players, tps, whitelistEnabled, ops, worldSizeBytes, serverAddress } = data;
+  const stateChanged = lastServerState !== server.state;
   lastServerState = server.state;
+  lastPlayers = players?.players || [];
+  $("#restart-banner").classList.toggle("hidden", !data.restartNeeded);
+  $("#btn-restart-now").classList.toggle("hidden", !(hasPerm("power_start") && hasPerm("power_stop")));
+  if (stateChanged) {
+    // What can be edited depends on whether the server runs.
+    if (!$("#tab-config").classList.contains("hidden")) refreshConfig();
+    if (!$("#tab-files").classList.contains("hidden") && fm.view === "folder") renderFmNotice();
+  }
   if (Array.isArray(ops)) {
     lastOpsSet = new Set(ops.map((n) => String(n).toLowerCase()));
   }
@@ -587,7 +627,6 @@ function renderStatus(data) {
   $("#stat-players").textContent = `${players?.online || 0} / ${maxPlayers}`;
   renderTpsDisplay(tps, server.state);
   $("#stat-uptime").textContent = `${formatDuration(server.uptimeSeconds)} • ${formatBytes(worldSizeBytes)}`;
-  $("#world-size").textContent = formatBytes(worldSizeBytes);
   $("#server-address-public").textContent = data.addresses?.public || serverAddress || "mc.ifs21009.fun";
   $("#server-address-lan").textContent = data.addresses?.lan || "172.22.44.36:25565";
 
@@ -658,7 +697,15 @@ function renderEntityList(ul, items, onRemove, emptyLabel, formatSub) {
     const btn = document.createElement("button");
     btn.className = `btn btn-sm ${onRemove.btnClass || "btn-danger"}`;
     btn.textContent = onRemove.label;
-    btn.addEventListener("click", () => onRemove.handler(name));
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        await onRemove.handler(name);
+      } catch (err) {
+        showToast(err.message, true);
+        btn.disabled = false;
+      }
+    });
     li.appendChild(btn);
     ul.appendChild(li);
   }
@@ -725,81 +772,6 @@ async function refreshPlayers() {
       "Tidak ada pemain yang di-ban",
       (b) => (b && b.reason ? `Alasan: ${b.reason}` : "")
     );
-  } catch (err) {
-    showToast(err.message, true);
-  }
-}
-
-async function refreshGamerules() {
-  if (!hasAnyPerm(["config_edit", "console_send"])) return;
-  const grid = $("#gamerules-grid");
-  const note = $("#gamerules-offline-note");
-  try {
-    const data = await api("/api/gamerules");
-    const online = Boolean(data.online);
-    note.classList.toggle("hidden", online);
-    grid.innerHTML = "";
-    for (const r of data.rules || []) {
-      const card = document.createElement("div");
-      card.className = "gamerule-card";
-
-      const info = document.createElement("div");
-      info.className = "gamerule-info";
-      const title = document.createElement("strong");
-      title.textContent = r.label;
-      const desc = document.createElement("span");
-      desc.className = "muted xsmall";
-      desc.textContent = r.rawValue !== null ? `${r.description} • saat ini: ${r.rawValue}` : r.description;
-      info.appendChild(title);
-      info.appendChild(desc);
-
-      const btn = document.createElement("button");
-      btn.type = "button";
-      const isOn = r.enabled === true;
-      btn.className = `btn btn-sm switch-btn ${
-        !online || r.enabled === null ? "btn-ghost" : isOn ? "btn-success" : "btn-danger"
-      }`;
-      btn.textContent = !online || r.enabled === null ? "N/A" : isOn ? "ON" : "OFF";
-      btn.disabled = !online;
-      btn.addEventListener("click", async () => {
-        btn.disabled = true;
-        try {
-          const nextState = !isOn;
-          const res = await api("/api/gamerules", {
-            method: "PUT",
-            body: JSON.stringify({ rule: r.key, enabled: nextState }),
-          });
-          showToast(`${r.label}: ${res.enabled ? "ON" : "OFF"} (${res.rawValue})`);
-          refreshGamerules();
-        } catch (err) {
-          showToast(err.message, true);
-          btn.disabled = false;
-        }
-      });
-
-      card.appendChild(info);
-      card.appendChild(btn);
-      grid.appendChild(card);
-    }
-  } catch (err) {
-    showToast(err.message, true);
-  }
-}
-
-async function refreshConfig() {
-  if (hasAnyPerm(["config_edit", "console_send"])) {
-    refreshGamerules();
-  }
-  if (!hasPerm("config_edit")) return;
-  try {
-    const data = await api("/api/config");
-    const form = $("#config-form");
-    for (const [k, v] of Object.entries(data.config || {})) {
-      if (form.elements[k]) {
-        form.elements[k].value = v;
-      }
-    }
-    $("#world-size").textContent = formatBytes(data.worldSizeBytes);
   } catch (err) {
     showToast(err.message, true);
   }
@@ -950,53 +922,12 @@ async function refreshPlugins() {
   }
 }
 
-async function loadScopedConfigFile(relPath) {
-  if (!relPath) {
-    $("#scoped-config-editor").value = "";
-    return;
-  }
-  try {
-    const file = await api(`/api/files/configs/content?path=${encodeURIComponent(relPath)}`);
-    $("#scoped-config-editor").value = file.content || "";
-  } catch (err) {
-    showToast(err.message, true);
-  }
-}
-
-async function refreshScopedConfigList() {
-  if (!hasPerm("backup_manage")) return;
-  try {
-    const data = await api("/api/files/configs");
-    const select = $("#scoped-config-select");
-    const previous = select.value;
-    select.innerHTML = "";
-    const files = data.files || [];
-    if (files.length === 0) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "Tidak ada file config ditemukan";
-      select.appendChild(opt);
-      $("#scoped-config-editor").value = "";
-      return;
-    }
-    for (const f of files) {
-      const opt = document.createElement("option");
-      opt.value = f.path;
-      opt.textContent = `${f.path} (${formatBytes(f.sizeBytes)})`;
-      select.appendChild(opt);
-    }
-    if (previous && files.some((f) => f.path === previous)) {
-      select.value = previous;
-    }
-    await loadScopedConfigFile(select.value);
-  } catch (err) {
-    showToast(err.message, true);
-  }
-}
-
-function refreshFilesTab() {
+function refreshFilesTab(path) {
+  $("#fm-card").classList.toggle("hidden", !hasPerm("files_manage"));
+  $("#files-shortcuts").classList.toggle("hidden", !hasPerm("backup_manage"));
+  openFolder(path ?? fm.path, { push: false });
   refreshPlugins();
-  refreshScopedConfigList();
+  refreshQuickConfigs();
 }
 
 function renderPermissionCheckboxes(container, selectedPerms) {
@@ -1179,8 +1110,7 @@ function applyRbacVisibility() {
   $("#say-form").classList.toggle("hidden", !canSendConsole);
   $("#dashboard-quick-card").classList.toggle("hidden", !canSendConsole);
 
-  $("#gamerules-card").classList.toggle("hidden", !hasAnyPerm(["config_edit", "console_send"]));
-  $("#server-props-card").classList.toggle("hidden", !hasPerm("config_edit"));
+  $("#cfg-raw").classList.toggle("hidden", !hasPerm("files_manage"));
 
   let firstVisibleTab = null;
   $$("#nav-tabs .tab").forEach((tab) => {
@@ -1200,12 +1130,38 @@ function applyRbacVisibility() {
     }
   });
 
-  activateTab(firstVisibleTab || "account");
+  defaultTab = firstVisibleTab || "account";
+  openRoute();
 }
 
-function activateTab(tabName) {
+// The address bar remembers the open tab and folder, so refresh and Back work.
+let defaultTab = "account";
+
+function setRoute(tab, path = "") {
+  const hash = `#${[tab, ...path.split("/").filter(Boolean).map(encodeURIComponent)].join("/")}`;
+  if (location.hash !== hash) history.pushState(null, "", hash);
+}
+
+function openRoute() {
+  let parts = [];
+  try {
+    parts = location.hash.slice(1).split("/").map(decodeURIComponent);
+  } catch {
+    // A damaged address opens the default tab
+  }
+  const tab = $$("#nav-tabs .tab").find((t) => t.dataset.tab === parts[0] && !t.classList.contains("hidden"));
+  activateTab(tab ? parts[0] : defaultTab, parts.slice(1).join("/"));
+}
+
+window.addEventListener("popstate", () => currentUser && openRoute());
+
+function activateTab(tabName, filesPath) {
   $$("#nav-tabs .tab").forEach((t) => {
     t.classList.toggle("active", t.dataset.tab === tabName);
+    if (t.dataset.tab === tabName) {
+      const nav = t.parentElement;
+      nav.scrollLeft = t.offsetLeft - nav.offsetLeft - (nav.clientWidth - t.offsetWidth) / 2;
+    }
   });
   $$(".tab-panel").forEach((p) => {
     p.classList.toggle("hidden", p.id !== `tab-${tabName}`);
@@ -1213,12 +1169,13 @@ function activateTab(tabName) {
   if (tabName === "players") refreshPlayers();
   if (tabName === "config") refreshConfig();
   if (tabName === "backups") refreshBackups();
-  if (tabName === "files") refreshFilesTab();
+  if (tabName === "files") refreshFilesTab(filesPath);
   if (tabName === "users") refreshUsers();
 }
 
 function showLoginView() {
   currentUser = null;
+  $$("dialog[open]").forEach((d) => d.close());
   clearInterval(statusTimer);
   $("#job-banner").classList.add("hidden");
   if (consoleWs) {
@@ -1279,7 +1236,19 @@ $("#btn-start").addEventListener("click", async () => {
   }
 });
 
+function confirmPower(action, confirmLabel) {
+  return ask({
+    title: `${action} server sekarang?`,
+    text: lastPlayers.length
+      ? `Sedang bermain: ${lastPlayers.join(", ")}. Mereka akan terputus.`
+      : "World disimpan dulu. Tidak ada pemain online.",
+    confirm: confirmLabel,
+    danger: true,
+  });
+}
+
 $("#btn-stop").addEventListener("click", async () => {
+  if (!(await confirmPower("Matikan", "Matikan"))) return;
   try {
     showToast("Mengirim save-all dan mematikan mc-server...");
     await api("/api/power/stop", { method: "POST" });
@@ -1290,7 +1259,10 @@ $("#btn-stop").addEventListener("click", async () => {
   }
 });
 
+$("#btn-restart-now").addEventListener("click", () => $("#btn-restart").click());
+
 $("#btn-restart").addEventListener("click", async () => {
+  if (!(await confirmPower("Restart", "Restart"))) return;
   try {
     showToast("Merestart mc-server...");
     await api("/api/power/restart", { method: "POST" });
@@ -1390,28 +1362,6 @@ $("#ban-form").addEventListener("submit", async (e) => {
     userEl.value = "";
     reasonEl.value = "";
     refreshPlayers();
-  } catch (err) {
-    showToast(err.message, true);
-  }
-});
-
-$("#btn-refresh-gamerules").addEventListener("click", refreshGamerules);
-
-$("#config-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const form = e.target;
-  const intKeys = new Set(["view-distance", "simulation-distance", "spawn-protection", "max-players"]);
-  const payload = {};
-  for (const key of CONFIG_FIELD_KEYS) {
-    const el = form.elements[key];
-    if (!el) continue;
-    payload[key] = intKeys.has(key) ? Number(el.value) : el.value;
-  }
-  try {
-    const res = await api("/api/config", { method: "PUT", body: JSON.stringify({ config: payload }) });
-    $("#restart-reminder").classList.toggle("hidden", !res.restartRequired);
-    updateWhitelistStatusUi(String(res.config?.["white-list"]) === "true");
-    showToast("Saved server.properties");
   } catch (err) {
     showToast(err.message, true);
   }
@@ -1629,29 +1579,6 @@ $("#btn-upload-plugin").addEventListener("click", async () => {
   }
 });
 
-// Scoped Config File Editor
-$("#scoped-config-select").addEventListener("change", (e) => {
-  loadScopedConfigFile(e.target.value);
-});
-$("#btn-reload-scoped-config").addEventListener("click", () => {
-  loadScopedConfigFile($("#scoped-config-select").value);
-});
-$("#btn-save-scoped-config").addEventListener("click", async () => {
-  const relPath = $("#scoped-config-select").value;
-  if (!relPath) return;
-  const content = $("#scoped-config-editor").value;
-  try {
-    await api("/api/files/configs/content", {
-      method: "PUT",
-      body: JSON.stringify({ path: relPath, content }),
-    });
-    showToast(`Disimpan: ${relPath} (restart server jika perlu)`);
-    refreshScopedConfigList();
-  } catch (err) {
-    showToast(err.message, true);
-  }
-});
-
 $("#preset-friend").addEventListener("click", () => {
   renderPermissionCheckboxes($("#new-user-perms"), PRESETS.friend);
 });
@@ -1712,14 +1639,18 @@ $("#password-form").addEventListener("submit", async (e) => {
 });
 
 $$("#nav-tabs .tab").forEach((tab) => {
-  tab.addEventListener("click", () => activateTab(tab.dataset.tab));
+  tab.addEventListener("click", () => {
+    setRoute(tab.dataset.tab, tab.dataset.tab === "files" ? fm.path : "");
+    activateTab(tab.dataset.tab);
+  });
 });
 
-(async () => {
+// Runs after files.js and settings.js are loaded.
+document.addEventListener("DOMContentLoaded", async () => {
   try {
     const res = await api("/api/auth/me");
     showAppView(res.user);
   } catch {
     showLoginView();
   }
-})();
+});

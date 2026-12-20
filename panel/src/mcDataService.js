@@ -3,130 +3,56 @@
 const crypto = require("crypto");
 const fs = require("fs/promises");
 const path = require("path");
+const { PROPERTIES } = require("./settingsCatalog");
 
 const USERNAME_RE = /^[A-Za-z0-9_]{3,16}$/;
 
-const ALLOWED_CONFIG_KEYS = {
-  // World & Performa
-  "view-distance": {
-    type: "int",
-    min: 2,
-    max: 32,
-    default: "8",
-  },
-  "simulation-distance": {
-    type: "int",
-    min: 2,
-    max: 32,
-    default: "6",
-  },
-  "level-seed": {
-    type: "string",
-    default: "",
-    validate(val) {
-      if (typeof val !== "string") return "level-seed must be a string";
-      const clean = val.trim();
-      if (clean.length > 100 || /[\r\n]/.test(clean)) {
-        return "level-seed must be 0-100 chars on a single line";
-      }
-      return null;
-    },
-    normalize(val) {
-      return val.trim();
-    },
-  },
-  "level-type": {
-    type: "enum",
-    options: ["minecraft:normal", "minecraft:flat", "minecraft:amplified", "minecraft:large_biomes"],
-    default: "minecraft:normal",
-    escapeColons: true,
-  },
-  "allow-nether": {
-    type: "bool",
-    default: "true",
-  },
-  "spawn-protection": {
-    type: "int",
-    min: 0,
-    max: 256,
-    default: "16",
-  },
+const PROPERTY_SPECS = new Map(PROPERTIES.map((spec) => [spec.key, spec]));
 
-  // Gameplay & Dunia
-  difficulty: {
-    type: "enum",
-    options: ["peaceful", "easy", "normal", "hard"],
-    default: "easy",
-  },
-  gamemode: {
-    type: "enum",
-    options: ["survival", "creative", "adventure", "spectator"],
-    default: "survival",
-  },
-  "force-gamemode": {
-    type: "bool",
-    default: "false",
-  },
-  hardcore: {
-    type: "bool",
-    default: "false",
-  },
-  pvp: {
-    type: "bool",
-    default: "true",
-  },
-  "allow-flight": {
-    type: "bool",
-    default: "false",
-  },
-  "spawn-monsters": {
-    type: "bool",
-    default: "true",
-  },
-  "spawn-animals": {
-    type: "bool",
-    default: "true",
-  },
-  "spawn-npcs": {
-    type: "bool",
-    default: "true",
-  },
-  "enable-command-block": {
-    type: "bool",
-    default: "false",
-  },
-  "max-players": {
-    type: "int",
-    min: 1,
-    max: 100,
-    default: "10",
-  },
-  motd: {
-    type: "string",
-    default: "Server Minecraft Purpur 26.3",
-    validate(val) {
-      if (typeof val !== "string") return "motd must be a string";
-      const clean = val.trim();
-      if (!clean || clean.length > 120 || /[\r\n]/.test(clean)) {
-        return "motd must be 1-120 chars on a single line";
-      }
-      return null;
-    },
-    normalize(val) {
-      return val.trim();
-    },
-  },
+function configError(message) {
+  const err = new Error(message);
+  err.statusCode = 400;
+  return err;
+}
 
-  // Akses
-  "white-list": {
-    type: "bool",
-    default: "false",
-  },
-  "enforce-whitelist": {
-    type: "bool",
-    default: "false",
-  },
-};
+function unescapeProperty(value) {
+  return value.replace(/\\(u[0-9a-fA-F]{4}|.)/g, (_, c) => {
+    if (c.length === 5) return String.fromCharCode(parseInt(c.slice(1), 16));
+    return { n: "\n", r: "\r", t: "\t", f: "\f" }[c] ?? c;
+  });
+}
+
+function escapeProperty(value) {
+  return value
+    .replace(/[\\:=#!]/g, "\\$&")
+    .replace(/\n/g, "\\n")
+    .replace(/^ /, "\\ ")
+    .replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+function normalizeProperty(spec, rawValue) {
+  const value = String(rawValue ?? "").replace(/\r\n?/g, "\n").trim();
+  if (spec.type === "bool") {
+    if (value !== "true" && value !== "false") throw configError(`${spec.key} must be true or false`);
+  } else if (spec.type === "enum") {
+    if (!spec.options.includes(value)) {
+      throw configError(`${spec.key} must be one of: ${spec.options.join(", ")}`);
+    }
+  } else if (spec.type === "int") {
+    const num = Number(value);
+    if (value === "" || !Number.isInteger(num) || num < spec.min || num > spec.max) {
+      throw configError(`${spec.key} must be a whole number from ${spec.min} to ${spec.max}`);
+    }
+    return String(num);
+  } else {
+    const maxLines = spec.maxLines || 1;
+    if (value.length > spec.maxLength || value.split("\n").length > maxLines) {
+      throw configError(`${spec.key} can have at most ${spec.maxLength} characters on ${maxLines} line(s)`);
+    }
+    if (spec.required && !value) throw configError(`${spec.key} cannot be empty`);
+  }
+  return value;
+}
 
 function validateUsername(name) {
   if (typeof name !== "string" || !USERNAME_RE.test(name.trim())) {
@@ -307,126 +233,56 @@ function createMcDataService(dataDir = "/mc-data") {
     return { list: filtered, removed, name };
   }
 
+  async function readRawProperties() {
+    return fs.readFile(propsPath, "utf8").catch((err) => {
+      if (err.code === "ENOENT") return "";
+      throw err;
+    });
+  }
+
   async function readConfig() {
     const values = {};
-    for (const [k, spec] of Object.entries(ALLOWED_CONFIG_KEYS)) {
-      if (spec.default !== undefined) {
-        values[k] = spec.default;
-      }
-    }
-
-    let raw = "";
-    try {
-      raw = await fs.readFile(propsPath, "utf8");
-    } catch (err) {
-      if (err.code !== "ENOENT") throw err;
-      return values;
-    }
-
-    for (const line of raw.split(/\r?\n/)) {
-      if (!line || line.startsWith("#")) continue;
+    for (const spec of PROPERTIES) values[spec.key] = spec.default;
+    for (const line of (await readRawProperties()).split(/\r?\n/)) {
       const eq = line.indexOf("=");
-      if (eq === -1) continue;
-      const k = line.slice(0, eq).trim();
-      let v = line.slice(eq + 1);
-      const spec = ALLOWED_CONFIG_KEYS[k];
-      if (spec) {
-        if (spec.escapeColons) {
-          v = v.replace(/\\:/g, ":");
-        }
-        values[k] = v;
-      }
+      if (eq === -1 || line.startsWith("#")) continue;
+      const key = line.slice(0, eq).trim();
+      if (PROPERTY_SPECS.has(key)) values[key] = unescapeProperty(line.slice(eq + 1));
     }
     return values;
   }
 
-  async function updateConfig(updates) {
-    if (!updates || typeof updates !== "object") {
-      const err = new Error("Invalid config payload");
-      err.statusCode = 400;
-      throw err;
-    }
-    const normalized = {};
-    const serialized = {};
-    for (const [key, rawVal] of Object.entries(updates)) {
-      const spec = ALLOWED_CONFIG_KEYS[key];
-      if (!spec) {
-        const err = new Error(`Unsupported config key: ${key}`);
-        err.statusCode = 400;
-        throw err;
-      }
-      if (spec.type === "string") {
-        const msg = spec.validate(rawVal);
-        if (msg) {
-          const err = new Error(msg);
-          err.statusCode = 400;
-          throw err;
-        }
-        normalized[key] = spec.normalize(rawVal);
-      } else if (spec.type === "enum") {
-        let v = String(rawVal || "").trim().toLowerCase();
-        if (spec.escapeColons) {
-          v = v.replace(/\\:/g, ":");
-        }
-        if (!spec.options.includes(v)) {
-          const err = new Error(`${key} must be one of: ${spec.options.join(", ")}`);
-          err.statusCode = 400;
-          throw err;
-        }
-        normalized[key] = v;
-      } else if (spec.type === "bool") {
-        if (rawVal === true || rawVal === "true") {
-          normalized[key] = "true";
-        } else if (rawVal === false || rawVal === "false") {
-          normalized[key] = "false";
-        } else {
-          const err = new Error(`${key} must be true or false`);
-          err.statusCode = 400;
-          throw err;
-        }
-      } else if (spec.type === "int") {
-        const num = Number(rawVal);
-        if (!Number.isInteger(num) || num < spec.min || num > spec.max) {
-          const err = new Error(`${key} must be an integer between ${spec.min} and ${spec.max}`);
-          err.statusCode = 400;
-          throw err;
-        }
-        normalized[key] = String(num);
-      }
-      serialized[key] = spec.escapeColons
-        ? normalized[key].replace(/:/g, "\\:")
-        : normalized[key];
-    }
+  function normalizeUpdates(updates) {
+    if (!updates || typeof updates !== "object") throw configError("Invalid config payload");
+    return Object.entries(updates).map(([key, rawValue]) => {
+      const spec = PROPERTY_SPECS.get(key);
+      if (!spec) throw configError(`Unsupported config key: ${key}`);
+      return [key, normalizeProperty(spec, rawValue)];
+    });
+  }
 
-    let raw = "";
-    try {
-      raw = await fs.readFile(propsPath, "utf8");
-    } catch (err) {
-      if (err.code !== "ENOENT") throw err;
-    }
+  // Returns only the settings that really differ from the file.
+  async function findConfigChanges(updates) {
+    const current = await readConfig();
+    return Object.fromEntries(
+      normalizeUpdates(updates).filter(([key, value]) => value !== current[key])
+    );
+  }
 
-    const seen = new Set();
-    const outLines = raw
-      ? raw.split(/\r?\n/).map((line) => {
-          if (!line || line.startsWith("#")) return line;
-          const eq = line.indexOf("=");
-          if (eq === -1) return line;
-          const k = line.slice(0, eq).trim();
-          if (Object.prototype.hasOwnProperty.call(serialized, k)) {
-            seen.add(k);
-            return `${k}=${serialized[k]}`;
-          }
-          return line;
-        })
-      : [];
-
-    for (const [k, v] of Object.entries(serialized)) {
-      if (!seen.has(k)) {
-        outLines.push(`${k}=${v}`);
-      }
-    }
-    const finalContent = outLines.join("\n").replace(/\n*$/, "\n");
-    await writeAtomic(propsPath, finalContent);
+  // `raw` lets a caller base the result on an earlier copy of the file.
+  async function updateConfig(updates, { raw } = {}) {
+    const pending = new Map(normalizeUpdates(updates));
+    const lines = (raw ?? (await readRawProperties())).replace(/\s*$/, "").split(/\r?\n/);
+    const out = lines.map((line) => {
+      const eq = line.indexOf("=");
+      const key = eq === -1 || line.startsWith("#") ? null : line.slice(0, eq).trim();
+      if (!pending.has(key)) return line;
+      const value = pending.get(key);
+      pending.delete(key);
+      return `${key}=${escapeProperty(value)}`;
+    });
+    for (const [key, value] of pending) out.push(`${key}=${escapeProperty(value)}`);
+    await writeAtomic(propsPath, `${out.join("\n").trimStart()}\n`);
     cachedWhitelist = null;
     cachedWhitelistAt = 0;
     return readConfig();
@@ -485,7 +341,9 @@ function createMcDataService(dataDir = "/mc-data") {
     readBannedPlayers,
     banPlayerOffline,
     pardonPlayerOffline,
+    readRawProperties,
     readConfig,
+    findConfigChanges,
     updateConfig,
     getWhitelistEnabled,
     getWorldDiskUsage,
@@ -494,7 +352,6 @@ function createMcDataService(dataDir = "/mc-data") {
 }
 
 module.exports = {
-  ALLOWED_CONFIG_KEYS,
   validateUsername,
   offlinePlayerUuid,
   writeAtomic,

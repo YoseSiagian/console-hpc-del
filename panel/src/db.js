@@ -13,6 +13,7 @@ const ALL_PERMISSIONS = [
   "players_manage",
   "config_edit",
   "backup_manage",
+  "files_manage",
 ];
 
 const PERMISSION_PRESETS = {
