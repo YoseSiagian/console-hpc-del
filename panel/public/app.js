@@ -29,6 +29,13 @@ const PRESETS = {
   ],
 };
 
+const JOB_LABELS = {
+  backup: "Backup world",
+  restore: "Restore world",
+  "world-upload": "Pemasangan world",
+  "world-reset": "Reset world",
+};
+
 const CONFIG_FIELD_KEYS = [
   "view-distance",
   "simulation-distance",
@@ -141,9 +148,72 @@ async function api(url, options = {}) {
     throw new Error("Session expired");
   }
   if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
   }
   return data;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function showJobBanner(title, detail, failed = false) {
+  $("#job-title").textContent = title;
+  $("#job-step").textContent = detail;
+  $("#job-banner").classList.toggle("job-failed", failed);
+  $("#job-close").classList.toggle("hidden", !failed);
+  $("#job-banner").classList.remove("hidden");
+}
+
+// Follows a background job until it ends. Brief connection drops do not matter: the server keeps working.
+async function followJob(job) {
+  const label = JOB_LABELS[job.type] || "Proses";
+  while (job.status === "running") {
+    showJobBanner(`${label} sedang berjalan`, `${job.step}... Aman untuk pindah tab.`);
+    await sleep(1500);
+    try {
+      job = (await api(`/api/jobs/${encodeURIComponent(job.id)}`)).job;
+    } catch (err) {
+      if (!currentUser || (err.status >= 400 && err.status < 500)) {
+        $("#job-banner").classList.add("hidden");
+        throw err;
+      }
+    }
+  }
+  if (job.status === "failed") {
+    await refreshStatus();
+    const hint =
+      job.type !== "backup" && lastServerState === "Offline"
+        ? " Server sedang mati, tekan Start untuk menyalakan."
+        : "";
+    showJobBanner(`${label} gagal`, `${job.error}${hint}`, true);
+    throw new Error(job.error);
+  }
+  $("#job-banner").classList.add("hidden");
+  return job.result;
+}
+
+async function runJob(url, body) {
+  const { job } = await api(`${url}?background=1`, {
+    method: "POST",
+    body: JSON.stringify(body || {}),
+  });
+  return followJob(job);
+}
+
+async function resumeRunningJob() {
+  if (!hasPerm("backup_manage")) return;
+  try {
+    const { job } = await api("/api/jobs/current");
+    if (!job) return;
+    await followJob(job);
+    showToast(`${JOB_LABELS[job.type] || "Proses"} selesai`);
+    refreshStatus();
+    refreshBackups();
+  } catch {
+    // followJob already shows a failed job
+  }
 }
 
 function appendConsoleLine(line) {
@@ -181,8 +251,19 @@ function connectConsoleWs() {
       // ignore malformed ws message
     }
   };
-  consoleWs.onclose = () => {
+  consoleWs.onclose = async (ev) => {
     consoleWs = null;
+    if (ev.code === 4401 && currentUser) {
+      // The password or access changed. Keep the current tab unless the permissions differ.
+      try {
+        const { user } = await api("/api/auth/me");
+        if (String(user.permissions) === String(currentUser?.permissions)) connectConsoleWs();
+        else showAppView(user);
+      } catch {
+        showLoginView();
+      }
+      return;
+    }
     if (
       currentUser &&
       hasPerm("console_view") &&
@@ -735,6 +816,12 @@ async function refreshBackups() {
     form.elements.hour.value = String(s.hour ?? 4);
     form.elements.minute.value = String(s.minute ?? 0);
     form.elements.maxBackups.value = String(s.maxBackups ?? 4);
+    $("#backup-schedule-status").textContent = s.lastError
+      ? `Auto-backup terakhir gagal (${formatWibDate(s.lastAttemptAt)}): ${s.lastError}. Dicoba lagi tiap 30 menit, sampai 2 hari setelah jadwal.`
+      : s.lastSuccessAt
+      ? `Auto-backup terakhir berhasil: ${formatWibDate(s.lastSuccessAt)}`
+      : "";
+    $("#backup-schedule-status").classList.toggle("error-text", Boolean(s.lastError));
 
     const listEl = $("#backup-list");
     listEl.innerHTML = "";
@@ -777,7 +864,7 @@ async function refreshBackups() {
         if (!confirm("Konfirmasi kedua: Folder /mc-data/world saat ini akan diganti (1 backup pengaman pre-restore akan dibuat terlebih dahulu). Lanjutkan?")) return;
         try {
           showToast("Sedang merestore backup world...");
-          await api(`/api/backups/${encodeURIComponent(b.id)}/restore`, { method: "POST" });
+          await runJob(`/api/backups/${encodeURIComponent(b.id)}/restore`);
           showToast(`World berhasil direstore dari ${b.filename}`);
           refreshBackups();
           refreshStatus();
@@ -1133,6 +1220,7 @@ function activateTab(tabName) {
 function showLoginView() {
   currentUser = null;
   clearInterval(statusTimer);
+  $("#job-banner").classList.add("hidden");
   if (consoleWs) {
     consoleWs.close();
     consoleWs = null;
@@ -1152,6 +1240,7 @@ function showAppView(user) {
 
   refreshStatus();
   connectConsoleWs();
+  resumeRunningJob();
   clearInterval(statusTimer);
   statusTimer = setInterval(refreshStatus, 4000);
 }
@@ -1333,7 +1422,7 @@ $("#btn-create-backup").addEventListener("click", async () => {
   btn.disabled = true;
   try {
     showToast("Membuat backup world...");
-    const res = await api("/api/backups", { method: "POST" });
+    const res = await runJob("/api/backups");
     showToast(`Backup selesai: ${res.backup?.filename}`);
     refreshBackups();
   } catch (err) {
@@ -1343,22 +1432,38 @@ $("#btn-create-backup").addEventListener("click", async () => {
   }
 });
 
+$("#job-close").addEventListener("click", () => $("#job-banner").classList.add("hidden"));
+
 $("#btn-refresh-backups").addEventListener("click", refreshBackups);
 
 $("#backup-settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target;
-  try {
-    await api("/api/backups/settings", {
+  const settings = {
+    enabled: f.elements.enabled.value === "true",
+    dayOfWeek: Number(f.elements.dayOfWeek.value),
+    hour: Number(f.elements.hour.value),
+    minute: Number(f.elements.minute.value),
+    maxBackups: Number(f.elements.maxBackups.value),
+  };
+  const save = (confirmPrune) =>
+    api("/api/backups/settings", {
       method: "PUT",
-      body: JSON.stringify({
-        enabled: f.elements.enabled.value === "true",
-        dayOfWeek: Number(f.elements.dayOfWeek.value),
-        hour: Number(f.elements.hour.value),
-        minute: Number(f.elements.minute.value),
-        maxBackups: Number(f.elements.maxBackups.value),
-      }),
+      body: JSON.stringify({ ...settings, confirmPrune }),
     });
+  try {
+    try {
+      await save(false);
+    } catch (err) {
+      const files = err.data?.wouldDelete;
+      if (!files) throw err;
+      const question = `Batas ${settings.maxBackups} akan menghapus permanen ${files.length} backup ini:\n\n${files.join("\n")}\n\nLanjutkan?`;
+      if (!confirm(question)) {
+        showToast("Jadwal tidak disimpan, tidak ada backup yang dihapus");
+        return;
+      }
+      await save(true);
+    }
     showToast("Jadwal auto-backup disimpan");
     refreshBackups();
   } catch (err) {
@@ -1433,10 +1538,10 @@ $("#btn-upload-world").addEventListener("click", async () => {
     }
 
     statusEl.textContent = "Menggabungkan arsip, membuat backup pengaman, & mengekstrak world...";
-    const doneRes = await api("/api/world/upload/complete", {
-      method: "POST",
-      body: JSON.stringify({ uploadId: initRes.uploadId }),
-    });
+    // From here the server owns the upload, so it can no longer be cancelled.
+    activeUploadController.uploadId = null;
+    cancelBtn.classList.add("hidden");
+    const doneRes = await runJob("/api/world/upload/complete", { uploadId: initRes.uploadId });
     progressBar.style.width = "100%";
     statusEl.textContent = `Selesai! World terpasang (root: ${doneRes.worldRoot}).`;
     fileInput.value = "";
@@ -1479,10 +1584,7 @@ $("#btn-reset-world").addEventListener("click", async () => {
   btn.disabled = true;
   try {
     showToast("Membuat safety backup dan mereset world...");
-    await api("/api/world/reset", {
-      method: "POST",
-      body: JSON.stringify({ confirmText: "RESET", levelSeed: seed }),
-    });
+    await runJob("/api/world/reset", { confirmText: "RESET", levelSeed: seed });
     $("#reset-world-seed").value = "";
     showToast("World berhasil direset. Nyalakan server untuk generate world baru.");
     refreshStatus();

@@ -177,7 +177,33 @@ function createRconService({
     }
   }
 
-  async function sendCommand(rawCommand) {
+  function isTimeoutError(err) {
+    return /timeout|timed out/i.test(String(err?.message || ""));
+  }
+
+  function timeoutError() {
+    const err = new Error(
+      "The server did not answer in time. The command may still have run, so check before sending it again."
+    );
+    err.statusCode = 504;
+    return err;
+  }
+
+  // rcon-client fixes its timeout per connection, so slow commands get their own.
+  async function sendOnOwnConnection(cmd, timeoutMs) {
+    const c = await connect({ host, port, password, timeout: timeoutMs });
+    // Without a listener an "error" event would crash the process.
+    if (typeof c.on === "function") c.on("error", () => {});
+    try {
+      return await c.send(cmd);
+    } catch (err) {
+      throw isTimeoutError(err) ? timeoutError() : err;
+    } finally {
+      Promise.resolve(c.end?.()).catch(() => {});
+    }
+  }
+
+  async function sendCommand(rawCommand, { timeoutMs } = {}) {
     const cmd = sanitizeCommand(rawCommand);
     if (!cmd) {
       const err = new Error("Command cannot be empty");
@@ -191,6 +217,10 @@ function createRconService({
     }
 
     const run = queue.then(async () => {
+      if (timeoutMs) {
+        const response = await sendOnOwnConnection(cmd, timeoutMs);
+        return stripMcColors(response || "").trim();
+      }
       clearIdleTimer();
       try {
         let c = await ensureConnected();
@@ -201,9 +231,13 @@ function createRconService({
           if (client === c) {
             client = null;
           }
-          if (c && typeof c.end === "function") {
-            await c.end().catch(() => {});
+          const closing =
+            c && typeof c.end === "function" ? c.end().catch(() => {}) : Promise.resolve();
+          if (isTimeoutError(err)) {
+            // It may already have run, so sending it again could run it twice.
+            throw timeoutError();
           }
+          await closing;
           if (cmd.toLowerCase() === "stop") {
             throw err;
           }

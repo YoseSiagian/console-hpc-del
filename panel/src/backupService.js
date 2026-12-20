@@ -1,11 +1,20 @@
 "use strict";
 
-const { execFile } = require("child_process");
+const { execFile, spawn } = require("child_process");
 const fs = require("fs/promises");
 const path = require("path");
+const readline = require("readline");
 const { promisify } = require("util");
 
 const execFileAsync = promisify(execFile);
+
+// Automatic safety backups have their own limit so they never push out real backups.
+const MAX_SAFETY_BACKUPS = 3;
+const FLUSH_TIMEOUT_MS = 2 * 60 * 1000;
+const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SCHEDULE_CATCH_UP_MS = 2 * DAY_MS;
+const SCHEDULE_RETRY_MS = 30 * 60 * 1000;
 
 const WEEKDAY_MAP = {
   Sun: 0,
@@ -45,6 +54,48 @@ function getWibClock(date = new Date()) {
   };
 }
 
+// Most recent moment the weekly schedule was due, as a UTC timestamp.
+function latestScheduledTime(settings, nowMs) {
+  const wib = new Date(nowMs + WIB_OFFSET_MS);
+  const daysBack = (wib.getUTCDay() - settings.dayOfWeek + 7) % 7;
+  const slot =
+    Date.UTC(
+      wib.getUTCFullYear(),
+      wib.getUTCMonth(),
+      wib.getUTCDate() - daysBack,
+      settings.hour,
+      settings.minute
+    ) - WIB_OFFSET_MS;
+  return slot > nowMs ? slot - 7 * DAY_MS : slot;
+}
+
+// Streams the listing, so the number of files in a world does not matter.
+async function assertRestorableArchive(archivePath) {
+  const tar = spawn("tar", ["-tzf", archivePath], { stdio: ["ignore", "pipe", "ignore"] });
+  const exited = new Promise((resolve, reject) => {
+    tar.on("error", reject);
+    tar.on("close", resolve);
+  });
+  exited.catch(() => {});
+
+  let hasWorld = false;
+  let hasUnsafePath = false;
+  for await (const entry of readline.createInterface({ input: tar.stdout, crlfDelay: Infinity })) {
+    if (entry === "world" || entry.startsWith("world/")) hasWorld = true;
+    if (entry.startsWith("/") || entry.split("/").includes("..")) hasUnsafePath = true;
+  }
+
+  let problem = null;
+  if ((await exited) !== 0) problem = "Backup archive is damaged and cannot be read";
+  else if (!hasWorld) problem = "Archive does not contain a top-level world/ folder";
+  else if (hasUnsafePath) problem = "Archive contains unsafe path entries";
+  if (problem) {
+    const err = new Error(problem);
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
 function createBackupService({
   db,
   dockerService,
@@ -55,6 +106,7 @@ function createBackupService({
 }) {
   let activeTask = null;
   let schedulerTimer = null;
+  const protectedIds = new Set();
 
   async function ensureDir() {
     await fs.mkdir(backupsDir, { recursive: true });
@@ -74,22 +126,36 @@ function createBackupService({
     return path.join(backupsDir, filename);
   }
 
+  function regularBackupsOver(maxBackups) {
+    return db
+      .listBackups()
+      .filter((b) => b.type !== "pre-restore")
+      .slice(maxBackups);
+  }
+
+  function previewRetention(maxBackups) {
+    return regularBackupsOver(maxBackups).map((b) => b.filename);
+  }
+
   async function enforceRetention() {
     const settings = db.getBackupSettings();
     const maxBackups = Math.max(1, Math.min(10, Number(settings.maxBackups || 4)));
-    const all = db.listBackups();
-    if (all.length <= maxBackups) return [];
+    const safetyBackups = db.listBackups().filter((b) => b.type === "pre-restore");
 
-    const toDelete = all.slice(maxBackups);
+    const toDelete = [
+      ...regularBackupsOver(maxBackups),
+      ...safetyBackups.slice(MAX_SAFETY_BACKUPS),
+    ].filter((b) => !protectedIds.has(b.id));
     const removed = [];
     for (const row of toDelete) {
       try {
-        const filePath = safeBackupPath(row.filename);
-        await fs.unlink(filePath).catch((err) => {
-          if (err.code !== "ENOENT") throw err;
-        });
-      } catch {
-        // Ignore invalid legacy names while cleaning DB
+        await fs.unlink(safeBackupPath(row.filename));
+      } catch (err) {
+        // Keep listing a file that is still on disk; drop rows whose file is gone or name is invalid.
+        if (err.code !== "ENOENT" && err.statusCode !== 400) {
+          console.error(`[mc-panel backup] Could not delete ${row.filename}:`, err.message);
+          continue;
+        }
       }
       db.deleteBackupById(row.id);
       removed.push(row.filename);
@@ -111,7 +177,20 @@ function createBackupService({
     }
   }
 
-  async function createBackupInternal({ type = "manual", createdBy = "admin" } = {}) {
+  async function archiveWorld(destPath) {
+    try {
+      await execFileAsync("tar", ["-czf", destPath, "-C", mcDataDir, "world"]);
+    } catch (err) {
+      await fs.rm(destPath, { force: true }).catch(() => {});
+      throw err;
+    }
+  }
+
+  async function createBackupInternal({
+    type = "manual",
+    createdBy = "admin",
+    onStep = () => {},
+  } = {}) {
     await ensureDir();
     const worldDir = path.join(mcDataDir, "world");
     try {
@@ -139,13 +218,15 @@ function createBackupService({
     const destPath = safeBackupPath(filename);
 
     if (summary.state === "Running") {
+      onStep("Menyimpan world");
       await rconService.sendCommand("save-off");
       try {
-        await rconService.sendCommand("save-all flush");
+        await rconService.sendCommand("save-all flush", { timeoutMs: FLUSH_TIMEOUT_MS });
         if (flushWaitMs > 0) {
           await new Promise((r) => setTimeout(r, flushWaitMs));
         }
-        await execFileAsync("tar", ["-czf", destPath, "-C", mcDataDir, "world"]);
+        onStep("Membuat arsip backup");
+        await archiveWorld(destPath);
       } finally {
         try {
           await rconService.sendCommand("save-on");
@@ -155,7 +236,8 @@ function createBackupService({
         }
       }
     } else {
-      await execFileAsync("tar", ["-czf", destPath, "-C", mcDataDir, "world"]);
+      onStep("Membuat arsip backup");
+      await archiveWorld(destPath);
     }
 
     try {
@@ -180,8 +262,8 @@ function createBackupService({
     return runExclusive("backup", () => createBackupInternal(opts));
   }
 
-  async function createSafetyBackupInternal(createdBy = "admin") {
-    return createBackupInternal({ type: "pre-restore", createdBy });
+  async function createSafetyBackupInternal(createdBy = "admin", onStep) {
+    return createBackupInternal({ type: "pre-restore", createdBy, onStep });
   }
 
   async function deleteBackup(id) {
@@ -219,86 +301,82 @@ function createBackupService({
     return { row, filePath };
   }
 
-  async function restoreBackup(id, actorUsername = "admin") {
-    return runExclusive("restore", async () => {
-      const row = db.getBackupById(id);
-      if (!row) {
-        const err = new Error("Backup not found");
-        err.statusCode = 404;
-        throw err;
-      }
-      const archivePath = safeBackupPath(row.filename);
-      await fs.access(archivePath).catch(() => {
-        const err = new Error("Backup archive missing on disk");
-        err.statusCode = 404;
-        throw err;
-      });
-
-      // Validate archive contents contain world/
-      const { stdout } = await execFileAsync("tar", ["-tzf", archivePath]);
-      const entries = stdout.split(/\r?\n/).filter(Boolean);
-      const hasWorld = entries.some((e) => e === "world" || e === "world/" || e.startsWith("world/"));
-      if (!hasWorld) {
-        const err = new Error("Archive does not contain a top-level world/ folder");
-        err.statusCode = 400;
-        throw err;
-      }
-      const unsafe = entries.some((e) => e.startsWith("/") || e.includes(".."));
-      if (unsafe) {
-        const err = new Error("Archive contains unsafe path entries");
-        err.statusCode = 400;
-        throw err;
-      }
-
-      // Stop mc-server gracefully if running
-      const summary = await dockerService.getServerSummary();
-      if (summary.state !== "Offline") {
-        await dockerService.stopServer((cmd) => rconService.sendCommand(cmd));
-        if (typeof rconService.disconnect === "function") {
-          await rconService.disconnect().catch(() => {});
-        }
-      }
-
-      // Create 1 safety pre-restore backup if world currently exists
-      const worldDir = path.join(mcDataDir, "world");
-      let safetyBackup = null;
-      const worldExists = await fs
-        .access(worldDir)
-        .then(() => true)
-        .catch(() => false);
-      if (worldExists) {
-        const res = await createBackupInternal({ type: "pre-restore", createdBy: actorUsername });
-        safetyBackup = res.backup;
-      }
-
-      const tmpExtract = await fs.mkdtemp(path.join(mcDataDir, ".restore-tmp-"));
-      const oldBackupDir = path.join(mcDataDir, `.world-old-${Date.now()}`);
-      try {
-        await execFileAsync("tar", ["-xzf", archivePath, "-C", tmpExtract]);
-        const extractedWorld = path.join(tmpExtract, "world");
-        await fs.access(extractedWorld);
-
-        if (worldExists) {
-          await fs.rename(worldDir, oldBackupDir);
-        }
-        try {
-          await fs.rename(extractedWorld, worldDir);
-        } catch (swapErr) {
-          if (worldExists) {
-            await fs.rename(oldBackupDir, worldDir).catch(() => {});
-          }
-          throw swapErr;
-        }
-        await fs.rm(oldBackupDir, { recursive: true, force: true });
-      } finally {
-        await fs.rm(tmpExtract, { recursive: true, force: true });
-      }
-
-      return { restored: row.filename, safetyBackup };
-    });
+  async function restoreBackup(id, actorUsername = "admin", { onStep = () => {} } = {}) {
+    protectedIds.add(Number(id));
+    try {
+      return await runExclusive("restore", () => restoreBackupInternal(id, actorUsername, onStep));
+    } finally {
+      protectedIds.delete(Number(id));
+    }
   }
 
-  function updateSettings(payload) {
+  async function restoreBackupInternal(id, actorUsername, onStep) {
+    const row = db.getBackupById(id);
+    if (!row) {
+      const err = new Error("Backup not found");
+      err.statusCode = 404;
+      throw err;
+    }
+    const archivePath = safeBackupPath(row.filename);
+    await fs.access(archivePath).catch(() => {
+      const err = new Error("Backup archive missing on disk");
+      err.statusCode = 404;
+      throw err;
+    });
+
+    onStep("Memeriksa arsip");
+    await assertRestorableArchive(archivePath);
+
+    // Stop mc-server gracefully if running
+    const summary = await dockerService.getServerSummary();
+    if (summary.state !== "Offline") {
+      onStep("Mematikan server");
+      await dockerService.stopServer((cmd) => rconService.sendCommand(cmd));
+      if (typeof rconService.disconnect === "function") {
+        await rconService.disconnect().catch(() => {});
+      }
+    }
+
+    // Create 1 safety pre-restore backup if world currently exists
+    const worldDir = path.join(mcDataDir, "world");
+    let safetyBackup = null;
+    const worldExists = await fs
+      .access(worldDir)
+      .then(() => true)
+      .catch(() => false);
+    if (worldExists) {
+      const res = await createSafetyBackupInternal(actorUsername, onStep);
+      safetyBackup = res.backup;
+    }
+
+    onStep("Memasang world dari backup");
+    const tmpExtract = await fs.mkdtemp(path.join(mcDataDir, ".restore-tmp-"));
+    const oldBackupDir = path.join(mcDataDir, `.world-old-${Date.now()}`);
+    try {
+      await execFileAsync("tar", ["-xzf", archivePath, "-C", tmpExtract]);
+      const extractedWorld = path.join(tmpExtract, "world");
+      await fs.access(extractedWorld);
+
+      if (worldExists) {
+        await fs.rename(worldDir, oldBackupDir);
+      }
+      try {
+        await fs.rename(extractedWorld, worldDir);
+      } catch (swapErr) {
+        if (worldExists) {
+          await fs.rename(oldBackupDir, worldDir).catch(() => {});
+        }
+        throw swapErr;
+      }
+      await fs.rm(oldBackupDir, { recursive: true, force: true });
+    } finally {
+      await fs.rm(tmpExtract, { recursive: true, force: true });
+    }
+
+    return { restored: row.filename, safetyBackup };
+  }
+
+  function validateSettings(payload) {
     if (!payload || typeof payload !== "object") {
       const err = new Error("Invalid backup settings payload");
       err.statusCode = 400;
@@ -344,27 +422,37 @@ function createBackupService({
       }
       out.maxBackups = maxB;
     }
-    return db.updateBackupSettings(out);
+    return out;
   }
 
-  async function checkScheduleTick() {
+  function updateSettings(payload) {
+    return db.updateBackupSettings(validateSettings(payload));
+  }
+
+  async function checkScheduleTick(nowMs = Date.now()) {
     if (activeTask) return;
     const settings = db.getBackupSettings();
     if (!settings.enabled) return;
-    const wib = getWibClock();
-    if (
-      wib.dayOfWeek === settings.dayOfWeek &&
-      wib.hour === settings.hour &&
-      wib.minute === settings.minute &&
-      settings.lastScheduledRun !== wib.dateKey
-    ) {
-      db.markScheduledRun(wib.dateKey);
-      try {
-        await createBackup({ type: "weekly", createdBy: "scheduler" });
-        console.log(`[mc-panel backup] Completed weekly scheduled backup for ${wib.dateKey} WIB`);
-      } catch (err) {
-        console.error("[mc-panel backup] Weekly scheduled backup failed:", err.message);
-      }
+
+    const slot = latestScheduledTime(settings, nowMs);
+    const { dateKey } = getWibClock(new Date(slot));
+    if (settings.lastScheduledRun === dateKey || nowMs - slot > SCHEDULE_CATCH_UP_MS) return;
+    // Saving a time that already passed today should wait for next week, not run at once.
+    if (settings.scheduleSetAt && slot < Date.parse(settings.scheduleSetAt) - 60_000) return;
+    if (settings.lastAttemptAt) {
+      const lastAttempt = Date.parse(settings.lastAttemptAt);
+      if (lastAttempt >= slot && nowMs - lastAttempt < SCHEDULE_RETRY_MS) return;
+    }
+
+    const at = new Date(nowMs).toISOString();
+    db.markScheduledAttempt(at);
+    try {
+      await createBackup({ type: "weekly", createdBy: "scheduler" });
+      db.markScheduledSuccess(dateKey, at);
+      console.log(`[mc-panel backup] Completed weekly scheduled backup for ${dateKey} WIB`);
+    } catch (err) {
+      db.markScheduledFailure(err.statusCode ? err.message : "Unexpected error, see the panel log");
+      console.error("[mc-panel backup] Weekly scheduled backup failed, will retry:", err.message);
     }
   }
 
@@ -388,7 +476,9 @@ function createBackupService({
   return {
     listBackups: () => db.listBackups(),
     getSettings: () => db.getBackupSettings(),
+    validateSettings,
     updateSettings,
+    previewRetention,
     createBackup,
     createSafetyBackupInternal,
     runExclusive,
@@ -400,6 +490,8 @@ function createBackupService({
     startScheduler,
     stopScheduler,
     isBusy: () => Boolean(activeTask),
+    // Starting the server while its world is being read or replaced could corrupt it.
+    blocksServerStart: () => Boolean(activeTask) && activeTask !== "delete",
   };
 }
 

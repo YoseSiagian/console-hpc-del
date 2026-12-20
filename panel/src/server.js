@@ -7,12 +7,13 @@ const Docker = require("dockerode");
 const { WebSocketServer } = require("ws");
 
 const { createPanelDb, ALL_PERMISSIONS, PERMISSION_PRESETS } = require("./db");
-const { createAuth, hashPassword } = require("./auth");
+const { createAuth, createProxyTrust, hashPassword } = require("./auth");
 const { createDockerService } = require("./dockerService");
 const { createRconService } = require("./rconService");
 const { createSlpService } = require("./slpService");
 const { createMcDataService } = require("./mcDataService");
 const { createBackupService } = require("./backupService");
+const { createJobService } = require("./jobService");
 const { createWorldFilesService } = require("./worldFilesService");
 
 const PANEL_USERNAME_RE = /^[A-Za-z0-9_.-]{3,32}$/;
@@ -131,11 +132,13 @@ function createApp(deps = {}) {
     db.seedAdminIfMissing(process.env.PANEL_USER || "admin", process.env.PANEL_PASSWORD_HASH || "");
   }
 
+  const isTrustedProxy = createProxyTrust(process.env.PANEL_TRUSTED_PROXIES);
   const auth =
     deps.auth ||
     createAuth({
       db,
       sessionSecret: process.env.PANEL_SESSION_SECRET,
+      isTrustedProxy,
     });
 
   const dockerService =
@@ -179,13 +182,36 @@ function createApp(deps = {}) {
       backupService,
     });
 
+  const jobService = deps.jobService || createJobService();
+
+  // With ?background=1 the response returns at once and the browser follows the job,
+  // so a proxy timeout cannot interrupt a long backup, restore or world change.
+  async function runLongTask(req, res, type, work) {
+    if (req.query.background !== "1") {
+      const result = await work(() => {});
+      return res.json({ ok: true, ...result });
+    }
+    if (jobService.getCurrent() || backupService.isBusy()) {
+      return res.status(409).json({ error: "Another backup or world operation is still running" });
+    }
+    return res.status(202).json({ ok: true, job: jobService.start(type, req.user.username, work) });
+  }
+
+  function assertServerMayStart() {
+    if (typeof backupService.blocksServerStart === "function" && backupService.blocksServerStart()) {
+      const err = new Error("A backup or world change is still running. Start the server when it is done.");
+      err.statusCode = 409;
+      throw err;
+    }
+  }
+
   const requireConfigOrConsole =
     typeof auth.requireAnyPermission === "function"
       ? auth.requireAnyPermission(["config_edit", "console_send"])
       : auth.requirePermission("config_edit");
 
   const app = express();
-  app.set("trust proxy", true);
+  app.set("trust proxy", isTrustedProxy);
   app.disable("x-powered-by");
   app.use(express.json({ limit: "512kb" }));
 
@@ -292,6 +318,7 @@ function createApp(deps = {}) {
     auth.requireAuth,
     auth.requirePermission("power_start"),
     asyncRoute(async (req, res) => {
+      assertServerMayStart();
       const result = await dockerService.startServer();
       res.json({ ok: true, ...result });
     })
@@ -316,6 +343,7 @@ function createApp(deps = {}) {
     auth.requirePermission("power_start"),
     auth.requirePermission("power_stop"),
     asyncRoute(async (req, res) => {
+      assertServerMayStart();
       const result = await dockerService.restartServer((cmd) => rconService.sendCommand(cmd));
       if (typeof rconService.disconnect === "function") {
         await rconService.disconnect().catch(() => {});
@@ -757,13 +785,11 @@ function createApp(deps = {}) {
     "/api/world/upload/complete",
     auth.requireAuth,
     auth.requirePermission("backup_manage"),
-    asyncRoute(async (req, res) => {
-      const result = await worldFilesService.completeWorldUpload(
-        req.body?.uploadId,
-        req.user.username
-      );
-      res.json({ ok: true, ...result });
-    })
+    asyncRoute((req, res) =>
+      runLongTask(req, res, "world-upload", (onStep) =>
+        worldFilesService.completeWorldUpload(req.body?.uploadId, req.user.username, { onStep })
+      )
+    )
   );
 
   app.delete(
@@ -780,14 +806,16 @@ function createApp(deps = {}) {
     "/api/world/reset",
     auth.requireAuth,
     auth.requirePermission("backup_manage"),
-    asyncRoute(async (req, res) => {
-      const result = await worldFilesService.resetWorld({
-        confirmText: req.body?.confirmText,
-        levelSeed: req.body?.levelSeed,
-        actorUsername: req.user.username,
-      });
-      res.json({ ok: true, ...result });
-    })
+    asyncRoute((req, res) =>
+      runLongTask(req, res, "world-reset", (onStep) =>
+        worldFilesService.resetWorld({
+          confirmText: req.body?.confirmText,
+          levelSeed: req.body?.levelSeed,
+          actorUsername: req.user.username,
+          onStep,
+        })
+      )
+    )
   );
 
   app.get(
@@ -857,6 +885,29 @@ function createApp(deps = {}) {
     })
   );
 
+  // Progress of background backups, restores and world changes (backup_manage)
+  app.get(
+    "/api/jobs/current",
+    auth.requireAuth,
+    auth.requirePermission("backup_manage"),
+    (req, res) => {
+      res.json({ job: jobService.getCurrent() });
+    }
+  );
+
+  app.get(
+    "/api/jobs/:id",
+    auth.requireAuth,
+    auth.requirePermission("backup_manage"),
+    (req, res) => {
+      const job = jobService.get(req.params.id);
+      if (!job) {
+        return res.status(404).json({ error: "Job not found. The panel may have restarted." });
+      }
+      return res.json({ job });
+    }
+  );
+
   // Backups & weekly schedule (backup_manage)
   app.get(
     "/api/backups/settings",
@@ -872,9 +923,18 @@ function createApp(deps = {}) {
     auth.requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
+      const { maxBackups } = backupService.validateSettings(req.body);
+      const wouldDelete =
+        maxBackups === undefined ? [] : backupService.previewRetention(maxBackups);
+      if (wouldDelete.length > 0 && req.body.confirmPrune !== true) {
+        return res.status(409).json({
+          error: `This limit would permanently delete ${wouldDelete.length} backup(s)`,
+          wouldDelete,
+        });
+      }
       const settings = backupService.updateSettings(req.body);
       const pruned = await backupService.enforceRetention();
-      res.json({ ok: true, settings, pruned });
+      return res.json({ ok: true, settings, pruned });
     })
   );
 
@@ -895,13 +955,11 @@ function createApp(deps = {}) {
     "/api/backups",
     auth.requireAuth,
     auth.requirePermission("backup_manage"),
-    asyncRoute(async (req, res) => {
-      const result = await backupService.createBackup({
-        type: "manual",
-        createdBy: req.user.username,
-      });
-      res.json({ ok: true, ...result });
-    })
+    asyncRoute((req, res) =>
+      runLongTask(req, res, "backup", (onStep) =>
+        backupService.createBackup({ type: "manual", createdBy: req.user.username, onStep })
+      )
+    )
   );
 
   app.get(
@@ -928,10 +986,11 @@ function createApp(deps = {}) {
     "/api/backups/:id/restore",
     auth.requireAuth,
     auth.requirePermission("backup_manage"),
-    asyncRoute(async (req, res) => {
-      const result = await backupService.restoreBackup(req.params.id, req.user.username);
-      res.json({ ok: true, ...result });
-    })
+    asyncRoute((req, res) =>
+      runLongTask(req, res, "restore", (onStep) =>
+        backupService.restoreBackup(req.params.id, req.user.username, { onStep })
+      )
+    )
   );
 
   // User & permission management (admin only)
@@ -1046,7 +1105,8 @@ function createApp(deps = {}) {
 
   app.use((err, req, res, _next) => {
     const status = err?.statusCode || 500;
-    const message = status >= 500 ? "Internal server error" : err.message;
+    // 504 is our own "no answer in time" error, which tells the user what to check.
+    const message = status >= 500 && status !== 504 ? "Internal server error" : err.message;
     if (status >= 500) {
       console.error("[mc-panel error]", err);
     }
@@ -1066,11 +1126,9 @@ function createApp(deps = {}) {
   };
 }
 
-function startServer() {
-  const { app, auth, dockerService, backupService } = createApp();
-  backupService.startScheduler();
-
-  const server = http.createServer(app);
+function attachConsoleServer(server, { auth, dockerService, checkIntervalMs = 3000 }) {
+  const canViewConsole = (user) =>
+    user.role === "admin" || user.permissions.includes("console_view");
   const wss = new WebSocketServer({ noServer: true });
 
   server.on("upgrade", (req, socket, head) => {
@@ -1086,7 +1144,7 @@ function startServer() {
       socket.destroy();
       return;
     }
-    if (user.role !== "admin" && !user.permissions.includes("console_view")) {
+    if (!canViewConsole(user)) {
       socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
       socket.destroy();
       return;
@@ -1096,7 +1154,7 @@ function startServer() {
     });
   });
 
-  wss.on("connection", (ws) => {
+  wss.on("connection", (ws, req) => {
     let closed = false;
     let activeStream = null;
     let watcherTimer = null;
@@ -1142,6 +1200,12 @@ function startServer() {
     watcherTimer = setInterval(async () => {
       if (closed) return;
       try {
+        // Access can be revoked while the console is open.
+        const user = auth.getSessionFromRequest(req);
+        if (!user || !canViewConsole(user)) {
+          ws.close(4401, "Access ended");
+          return;
+        }
         const summary = await dockerService.getServerSummary();
         if (summary.state !== "Offline" && (!activeStream || (summary.startedAt && summary.startedAt !== lastStartedAt))) {
           lastStartedAt = summary.startedAt;
@@ -1151,7 +1215,7 @@ function startServer() {
       } catch {
         // Ignore transient poll errors
       }
-    }, 3000);
+    }, checkIntervalMs);
 
     ws.on("close", () => {
       closed = true;
@@ -1159,6 +1223,14 @@ function startServer() {
       if (activeStream) activeStream.close();
     });
   });
+}
+
+function startServer() {
+  const { app, auth, dockerService, backupService } = createApp();
+  backupService.startScheduler();
+
+  const server = http.createServer(app);
+  attachConsoleServer(server, { auth, dockerService });
 
   const port = Number(process.env.PORT || 3000);
   server.listen(port, "0.0.0.0", () => {
@@ -1175,4 +1247,5 @@ module.exports = {
   findGameruleSpec,
   parseGameruleResponse,
   createApp,
+  attachConsoleServer,
 };

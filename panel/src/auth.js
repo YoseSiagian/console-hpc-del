@@ -1,6 +1,7 @@
 "use strict";
 
 const crypto = require("crypto");
+const net = require("net");
 const { publicUser } = require("./db");
 
 const COOKIE_NAME = "mc_panel_session";
@@ -38,11 +39,21 @@ function verifyPassword(password, storedHash) {
   }
 }
 
+// Ties a session to the current password, so changing the password ends older sessions.
+function passwordVersion(user, secret) {
+  return crypto
+    .createHmac("sha256", secret)
+    .update(String(user.passwordHash))
+    .digest("base64url")
+    .slice(0, 16);
+}
+
 function signSession(user, secret) {
   const payload = Buffer.from(
     JSON.stringify({
       uid: user.id,
       u: user.username,
+      pv: passwordVersion(user, secret),
       exp: Date.now() + SESSION_TTL_MS,
     }),
     "utf8"
@@ -78,7 +89,7 @@ function verifySessionToken(token, secret) {
     if (data.exp <= Date.now()) {
       return null;
     }
-    return { uid: data.uid, username: data.u, exp: data.exp };
+    return { uid: data.uid, username: data.u, pv: data.pv, exp: data.exp };
   } catch {
     return null;
   }
@@ -105,16 +116,45 @@ function parseCookies(headerValue) {
   return out;
 }
 
-function getClientIp(req) {
+const DEFAULT_TRUSTED_PROXIES = "127.0.0.1,::1";
+
+function normalizeIp(ip) {
+  return String(ip || "").replace(/^::ffff:(?=\d+\.)/i, "");
+}
+
+// Takes comma-separated IPs or CIDR ranges and returns (ip) => boolean.
+function createProxyTrust(list) {
+  const blocks = new net.BlockList();
+  for (const item of String(list ?? DEFAULT_TRUSTED_PROXIES).split(",")) {
+    const entry = item.trim();
+    if (!entry) continue;
+    const [address, prefix] = entry.split("/");
+    const version = net.isIP(address);
+    if (!version) throw new Error(`PANEL_TRUSTED_PROXIES has an invalid address: ${entry}`);
+    blocks.addSubnet(
+      address,
+      prefix === undefined ? (version === 4 ? 32 : 128) : Number(prefix),
+      version === 4 ? "ipv4" : "ipv6"
+    );
+  }
+  return (ip) => {
+    const clean = normalizeIp(ip);
+    const version = net.isIP(clean);
+    return version !== 0 && blocks.check(clean, version === 4 ? "ipv4" : "ipv6");
+  };
+}
+
+// Anyone can send these headers, so they only count when our own proxy made the connection.
+function getClientIp(req, isTrustedProxy = createProxyTrust()) {
+  const peer = normalizeIp(req.socket?.remoteAddress);
+  if (!isTrustedProxy(peer)) {
+    return peer || "unknown";
+  }
   const cfIp = req.headers?.["cf-connecting-ip"];
   if (typeof cfIp === "string" && cfIp.trim()) {
     return cfIp.trim();
   }
-  const xff = req.headers?.["x-forwarded-for"];
-  if (typeof xff === "string" && xff.trim()) {
-    return xff.split(",")[0].trim();
-  }
-  return req.ip || req.socket?.remoteAddress || "unknown";
+  return normalizeIp(req.ip) || peer;
 }
 
 function createRateLimiter({ windowMs = RATE_WINDOW_MS, maxFailures = MAX_FAILURES } = {}) {
@@ -158,14 +198,26 @@ function createRateLimiter({ windowMs = RATE_WINDOW_MS, maxFailures = MAX_FAILUR
   };
 }
 
-function createAuth({ db, sessionSecret }) {
+function createAuth({ db, sessionSecret, isTrustedProxy = createProxyTrust() }) {
   if (!db || !sessionSecret) {
     throw new Error("db and sessionSecret must be provided");
   }
   const limiter = createRateLimiter();
+  let warnedUntrustedProxy = false;
 
   function rateKey(req, username) {
-    const ip = getClientIp(req);
+    if (
+      !warnedUntrustedProxy &&
+      req.headers?.["cf-connecting-ip"] &&
+      !isTrustedProxy(req.socket?.remoteAddress)
+    ) {
+      warnedUntrustedProxy = true;
+      console.warn(
+        `[mc-panel auth] Ignoring CF-Connecting-IP from ${normalizeIp(req.socket?.remoteAddress)}. ` +
+          "If that is your Cloudflare tunnel, add it to PANEL_TRUSTED_PROXIES."
+      );
+    }
+    const ip = getClientIp(req, isTrustedProxy);
     const userPart = String(username || "").trim().toLowerCase() || "*";
     return `${ip}:${userPart}`;
   }
@@ -177,6 +229,7 @@ function createAuth({ db, sessionSecret }) {
     if (!parsed) return null;
     const user = db.getUserById(parsed.uid);
     if (!user || !user.isActive) return null;
+    if (parsed.pv !== passwordVersion(user, sessionSecret)) return null;
     return user;
   }
 
@@ -284,7 +337,7 @@ function createAuth({ db, sessionSecret }) {
     const updated = db.updateUserPassword(activeUser.id, nextHash);
     limiter.reset(rateKey(req, activeUser.username));
 
-    const token = signSession(updated, sessionSecret);
+    const token = signSession(db.getUserById(activeUser.id), sessionSecret);
     res.setHeader("Set-Cookie", buildCookieHeader(token, req, Math.floor(SESSION_TTL_MS / 1000)));
     return res.json({ ok: true, user: updated });
   }
@@ -321,6 +374,7 @@ module.exports = {
   verifyPassword,
   signSession,
   verifySessionToken,
+  createProxyTrust,
   getClientIp,
   createRateLimiter,
   createAuth,

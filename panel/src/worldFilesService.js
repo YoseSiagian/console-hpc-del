@@ -286,6 +286,7 @@ function createWorldFilesService({
   const tmpUploadsDir = path.join(panelDataDir, "tmp-uploads");
   const pluginsDir = path.join(mcDataDir, "plugins");
   const worldDir = path.join(mcDataDir, "world");
+  const installingIds = new Set();
 
   function validateUploadId(uploadId) {
     if (typeof uploadId !== "string" || !UUID_RE.test(uploadId.trim())) {
@@ -347,7 +348,7 @@ function createWorldFilesService({
       const entries = await fs.readdir(tmpUploadsDir, { withFileTypes: true });
       const cutoff = Date.now() - STALE_UPLOAD_TTL_MS;
       for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
+        if (!entry.isDirectory() || installingIds.has(entry.name)) continue;
         const dirPath = path.join(tmpUploadsDir, entry.name);
         try {
           const st = await fs.stat(dirPath);
@@ -444,6 +445,9 @@ function createWorldFilesService({
 
   async function abortWorldUpload(uploadId) {
     const cleanId = validateUploadId(uploadId);
+    if (installingIds.has(cleanId)) {
+      throw httpError("This world is already being installed and can no longer be cancelled", 409);
+    }
     await fs.rm(path.join(tmpUploadsDir, cleanId), { recursive: true, force: true });
     return { aborted: true, uploadId: cleanId };
   }
@@ -497,14 +501,16 @@ function createWorldFilesService({
     await execFileAsync("unzip", ["-oq", archivePath, "-d", destDir]);
   }
 
-  async function completeWorldUpload(uploadId, actorUsername = "admin") {
+  async function completeWorldUpload(uploadId, actorUsername = "admin", { onStep = () => {} } = {}) {
     const { uploadDir, meta } = await readUploadMeta(uploadId);
 
     return backupService.runExclusive("world-upload", async () => {
       let stagingDir = null;
       const oldBackupDir = path.join(mcDataDir, `.world-old-${Date.now()}`);
+      installingIds.add(meta.uploadId);
 
       try {
+        onStep("Memeriksa arsip world");
         // 1. Assemble chunks & validate archive BEFORE touching mc-server or existing world
         const assembledPath = await assembleArchive(uploadDir, meta);
         const entries =
@@ -516,6 +522,7 @@ function createWorldFilesService({
         // 2. Gracefully stop mc-server if online
         const summary = await dockerService.getServerSummary();
         if (summary.state !== "Offline") {
+          onStep("Mematikan server");
           await dockerService.stopServer((cmd) => rconService.sendCommand(cmd));
           if (typeof rconService.disconnect === "function") {
             await rconService.disconnect().catch(() => {});
@@ -529,11 +536,12 @@ function createWorldFilesService({
           .then(() => true)
           .catch(() => false);
         if (worldExists) {
-          const res = await backupService.createSafetyBackupInternal(actorUsername);
+          const res = await backupService.createSafetyBackupInternal(actorUsername, onStep);
           safetyBackup = res.backup;
         }
 
         // 4. Extract into staging directory on the same mount (/mc-data)
+        onStep("Memasang world baru");
         stagingDir = await fs.mkdtemp(path.join(mcDataDir, ".world-upload-tmp-"));
         await extractArchive(assembledPath, meta.archiveKind, stagingDir);
         await assertTreeSafeNoSymlinks(stagingDir);
@@ -587,11 +595,17 @@ function createWorldFilesService({
           await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
         }
         await fs.rm(uploadDir, { recursive: true, force: true }).catch(() => {});
+        installingIds.delete(meta.uploadId);
       }
     });
   }
 
-  async function resetWorld({ confirmText, levelSeed, actorUsername = "admin" }) {
+  async function resetWorld({
+    confirmText,
+    levelSeed,
+    actorUsername = "admin",
+    onStep = () => {},
+  }) {
     if (confirmText !== "RESET") {
       throw httpError('Confirmation text must be exact "RESET"', 400);
     }
@@ -609,6 +623,7 @@ function createWorldFilesService({
     return backupService.runExclusive("world-reset", async () => {
       const summary = await dockerService.getServerSummary();
       if (summary.state !== "Offline") {
+        onStep("Mematikan server");
         await dockerService.stopServer((cmd) => rconService.sendCommand(cmd));
         if (typeof rconService.disconnect === "function") {
           await rconService.disconnect().catch(() => {});
@@ -621,10 +636,11 @@ function createWorldFilesService({
         .then(() => true)
         .catch(() => false);
       if (worldExists) {
-        const res = await backupService.createSafetyBackupInternal(actorUsername);
+        const res = await backupService.createSafetyBackupInternal(actorUsername, onStep);
         safetyBackup = res.backup;
       }
 
+      onStep("Menghapus world lama");
       await fs.rm(worldDir, { recursive: true, force: true });
       if (cleanSeed !== undefined) {
         await mcDataService.updateConfig({ "level-seed": cleanSeed });

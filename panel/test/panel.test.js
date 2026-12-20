@@ -392,7 +392,11 @@ test("Backups create tar.gz, enforce max retention, restore cleanly, and utiliti
     await backupSvc.restoreBackup(b3.backup.id, "admin");
     const restoredContent = await fs.readFile(path.join(mcDataDir, "world", "level.dat"), "utf8");
     assert.equal(restoredContent, "v3-world-content");
-    assert.equal(backupSvc.listBackups().length, 2);
+    // Two real backups plus the safety backup, which has its own limit
+    assert.deepEqual(
+      backupSvc.listBackups().map((b) => b.type),
+      ["pre-restore", "manual", "manual"]
+    );
 
     assert.equal(sanitizeCommand("  /time set day "), "time set day");
     assert.deepEqual(parseListOutput("There are 1 of a max of 10 players online: Steve"), {

@@ -9,6 +9,17 @@
 
 "Reproduced" means it was seen happening locally. "Code" means it was found by reading only.
 
+## Status
+
+**Phase 1 is done in the local copy (2026-12-20), not deployed.** Bugs 1 to 9 are fixed and covered by `panel/test/data-safety.test.js`. Line numbers below refer to the original code (the first git commit). Phases 2 to 4 are open.
+
+### Before deploying Phase 1
+
+1. Set `PANEL_TRUSTED_PROXIES` to the address the Cloudflare tunnel connects from (IPs or CIDR ranges, comma-separated). The default trusts only `127.0.0.1` and `::1`. If it is missing, login still works, but everyone behind the tunnel shares one lockout per username. The panel log prints the address to add. Do not trust the whole campus range.
+2. Copy `/panel-data/panel.db` first. The database gains four columns on first start.
+3. Everyone has to log in again once.
+4. Only the 3 newest safety (pre-restore) backups are kept, separately from the normal limit. Older ones are removed at the next backup.
+
 ## Bugs
 
 ### Critical: can lose data
@@ -64,13 +75,14 @@
 
 ## Plan
 
-### Phase 1: protect data and access
+### Phase 1: protect data and access (done locally)
 1. Start git and add a `.gitignore`.
 2. Never clean up the backup being restored; give safety backups their own limit; confirm before a lower limit deletes anything (1, 2, 3).
 3. Long timeout and no automatic resend for `save-all flush`; raise the file-list limit (6, 7).
 4. End old sessions on password change; close the console of disabled users; trust the Cloudflare header only from Cloudflare (4, 5).
 5. Run backup, restore and upload as background jobs with progress, so a timeout cannot break them (8).
 6. Retry failed weekly backups and show the last result (9).
+7. Added while fixing: Start and Restart are refused while a backup or world change is running, because starting mid-swap could corrupt the world.
 
 Done when each bug above has a test that fails before the fix and passes after.
 

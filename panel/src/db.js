@@ -82,6 +82,10 @@ function mapSettings(row) {
     minute: Number(row.minute),
     maxBackups: Number(row.max_backups),
     lastScheduledRun: row.last_scheduled_run ? String(row.last_scheduled_run) : null,
+    scheduleSetAt: row.schedule_set_at || null,
+    lastAttemptAt: row.last_attempt_at || null,
+    lastSuccessAt: row.last_success_at || null,
+    lastError: row.last_error || null,
   };
 }
 
@@ -144,6 +148,15 @@ function createPanelDb(panelDataDir = "/panel-data") {
     INSERT OR IGNORE INTO backup_settings (id, enabled, day_of_week, hour, minute, max_backups, last_scheduled_run)
     VALUES (1, 1, 0, 4, 0, 4, NULL);
   `);
+
+  const settingsColumns = new Set(
+    db.prepare("PRAGMA table_info(backup_settings)").all().map((c) => c.name)
+  );
+  for (const column of ["schedule_set_at", "last_attempt_at", "last_success_at", "last_error"]) {
+    if (!settingsColumns.has(column)) {
+      db.exec(`ALTER TABLE backup_settings ADD COLUMN ${column} TEXT`);
+    }
+  }
 
   function seedAdminIfMissing(username, passwordHash) {
     if (!username || !passwordHash) return;
@@ -258,16 +271,39 @@ function createPanelDb(panelDataDir = "/panel-data") {
     const nextMinute = minute !== undefined ? Number(minute) : current.minute;
     const nextMax = maxBackups !== undefined ? Number(maxBackups) : current.maxBackups;
 
+    const scheduleChanged =
+      Boolean(nextEnabled) !== current.enabled ||
+      nextDay !== current.dayOfWeek ||
+      nextHour !== current.hour ||
+      nextMinute !== current.minute;
+
     db.prepare(
       `UPDATE backup_settings
-       SET enabled = ?, day_of_week = ?, hour = ?, minute = ?, max_backups = ?
+       SET enabled = ?, day_of_week = ?, hour = ?, minute = ?, max_backups = ?, schedule_set_at = ?
        WHERE id = 1`
-    ).run(nextEnabled, nextDay, nextHour, nextMinute, nextMax);
+    ).run(
+      nextEnabled,
+      nextDay,
+      nextHour,
+      nextMinute,
+      nextMax,
+      scheduleChanged ? new Date().toISOString() : current.scheduleSetAt
+    );
     return getBackupSettings();
   }
 
-  function markScheduledRun(dateKey) {
-    db.prepare("UPDATE backup_settings SET last_scheduled_run = ? WHERE id = 1").run(dateKey);
+  function markScheduledAttempt(at) {
+    db.prepare("UPDATE backup_settings SET last_attempt_at = ? WHERE id = 1").run(at);
+  }
+
+  function markScheduledSuccess(dateKey, at) {
+    db.prepare(
+      "UPDATE backup_settings SET last_scheduled_run = ?, last_success_at = ?, last_error = NULL WHERE id = 1"
+    ).run(dateKey, at);
+  }
+
+  function markScheduledFailure(message) {
+    db.prepare("UPDATE backup_settings SET last_error = ? WHERE id = 1").run(message);
   }
 
   function listBackups() {
@@ -314,7 +350,9 @@ function createPanelDb(panelDataDir = "/panel-data") {
     countActiveAdmins,
     getBackupSettings,
     updateBackupSettings,
-    markScheduledRun,
+    markScheduledAttempt,
+    markScheduledSuccess,
+    markScheduledFailure,
     listBackups,
     getBackupById,
     insertBackup,
