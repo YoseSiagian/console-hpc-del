@@ -325,6 +325,7 @@ test("Granular RBAC permissions return 403 for unauthorized endpoints including 
       ["GET", "/api/backups"],
       ["POST", "/api/world/upload/init"],
       ["POST", "/api/world/reset"],
+      ["GET", "/api/mods"],
       ["GET", "/api/plugins"],
       ["GET", "/api/files/configs"],
       ["GET", "/api/users"],
@@ -557,6 +558,7 @@ test("SLP protocol parser pings mock TCP Minecraft server and /api/status trigge
 });
 
 test("Persistent RCON reuses single connection, serializes commands, auto-reconnects, and parses TPS", async () => {
+  // Paper/Purpur format
   assert.deepEqual(parseTpsOutput("§6TPS from last 1m, 5m, 15m: §a*20.0, §a*19.8, §e19.5"), {
     tps5s: null,
     tps1m: 20.0,
@@ -564,18 +566,42 @@ test("Persistent RCON reuses single connection, serializes commands, auto-reconn
     tps15m: 19.5,
     raw: "TPS from last 1m, 5m, 15m: *20.0, *19.8, 19.5",
   });
-  assert.deepEqual(parseTpsOutput("TPS from last 5s, 1m, 5m, 15m: *20.0, *19.9, *19.7, *19.4"), {
+  // Spark format (5s, 10s, 1m, 5m, 15m)
+  assert.deepEqual(parseTpsOutput("TPS from last 5s, 10s, 1m, 5m, 15m: *20.0, 20.0, 19.9, 19.7, 19.4"), {
     tps5s: 20.0,
     tps1m: 19.9,
     tps5m: 19.7,
     tps15m: 19.4,
-    raw: "TPS from last 5s, 1m, 5m, 15m: *20.0, *19.9, *19.7, *19.4",
+    raw: "TPS from last 5s, 10s, 1m, 5m, 15m: *20.0, 20.0, 19.9, 19.7, 19.4",
+  });
+  // NeoForge /neoforge tps format
+  assert.deepEqual(parseTpsOutput("Overall: Mean tick time: 12.345 ms. Mean TPS: 20.000"), {
+    tps5s: null,
+    tps1m: 20.0,
+    tps5m: null,
+    tps15m: null,
+    mspt: 12.345,
+    raw: "Overall: Mean tick time: 12.345 ms. Mean TPS: 20.000",
+  });
+  // Unknown command must not produce a fake numeric TPS
+  assert.deepEqual(parseTpsOutput("Unknown or incomplete command: spark tps at position 0"), {
+    tps5s: null,
+    tps1m: null,
+    tps5m: null,
+    tps15m: null,
+    raw: "Unknown or incomplete command: spark tps at position 0",
   });
 
   let connectCount = 0;
   let activeOverlap = 0;
   let maxOverlap = 0;
   let failNextSend = false;
+  const tpsResponses = {
+    "spark tps": "TPS from last 5s, 10s, 1m, 5m, 15m: *20.0, 20.0, *20.0, *19.9, *19.8",
+    "neoforge tps": "Overall: Mean tick time: 11.200 ms. Mean TPS: 20.000",
+    tps: "TPS from last 1m, 5m, 15m: 20.0, 19.9, 19.8",
+  };
+  const tpsCmdOrder = [];
 
   const rconSvc = createRconService({
     host: "127.0.0.1",
@@ -594,8 +620,9 @@ test("Persistent RCON reuses single connection, serializes commands, auto-reconn
           failNextSend = false;
           throw new Error("Socket closed unexpectedly");
         }
-        if (cmd === "tps") {
-          return "TPS from last 5s, 1m, 5m, 15m: *20.0, *20.0, *19.9, *19.8";
+        if (cmd in tpsResponses) {
+          tpsCmdOrder.push(cmd);
+          return tpsResponses[cmd];
         }
         return `ok:${cmd}`;
       };
@@ -624,13 +651,31 @@ test("Persistent RCON reuses single connection, serializes commands, auto-reconn
   assert.equal(r4, "ok:weather clear");
   assert.equal(connectCount, 2);
 
-  // TPS caching
+  // TPS caching (spark tps tried first)
   const tps1 = await rconSvc.getTps();
   assert.equal(tps1.tps1m, 20.0);
+  assert.equal(tps1.tps5s, 20.0);
   assert.equal(tps1.cached, false);
+  assert.deepEqual(tpsCmdOrder, ["spark tps"]);
   const tps2 = await rconSvc.getTps();
   assert.equal(tps2.cached, true);
   assert.equal(connectCount, 2);
+
+  // Fallback: spark unknown -> neoforge tps succeeds
+  tpsCmdOrder.length = 0;
+  tpsResponses["spark tps"] = "Unknown or incomplete command";
+  const tpsNeo = await rconSvc.getTps({ force: true });
+  assert.equal(tpsNeo.tps1m, 20.0);
+  assert.equal(tpsNeo.mspt, 11.2);
+  assert.deepEqual(tpsCmdOrder, ["spark tps", "neoforge tps"]);
+
+  // Fallback: spark & neoforge unknown -> tps succeeds
+  tpsCmdOrder.length = 0;
+  tpsResponses["neoforge tps"] = "Unknown command";
+  const tpsLegacy = await rconSvc.getTps({ force: true });
+  assert.equal(tpsLegacy.tps1m, 20.0);
+  assert.equal(tpsLegacy.tps5m, 19.9);
+  assert.deepEqual(tpsCmdOrder, ["spark tps", "neoforge tps", "tps"]);
 
   // Wait past idleTimeoutMs (60ms) -> auto-disconnects
   await new Promise((r) => setTimeout(r, 110));
@@ -659,12 +704,12 @@ test("Expanded server.properties, level-type escaping, banned players, and Live 
 
   const rconHistory = [];
   const gameruleState = {
-    "minecraft:keep_inventory": "false",
-    "minecraft:players_sleeping_percentage": "100",
-    "minecraft:mob_griefing": "true",
-    "minecraft:advance_time": "true",
-    "minecraft:advance_weather": "true",
-    "minecraft:fire_spread_radius_around_player": "128",
+    keepInventory: "false",
+    playersSleepingPercentage: "100",
+    mobGriefing: "true",
+    doDaylightCycle: "true",
+    doWeatherCycle: "true",
+    doFireTick: "true",
   };
 
   let running = true;
@@ -708,7 +753,7 @@ test("Expanded server.properties, level-type escaping, banned players, and Live 
     });
     const cookie = login.headers.get("set-cookie").split(";")[0];
 
-    // Expanded server.properties + level-type \: escaping
+    // Expanded server.properties + MC 1.21.1 restored keys + level-type \: escaping
     const putCfg = await fetch(`${baseUrl}/api/config`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Cookie: cookie },
@@ -719,6 +764,12 @@ test("Expanded server.properties, level-type escaping, banned players, and Live 
           "level-seed": "my-seed-2026",
           "level-type": "minecraft:amplified",
           "allow-flight": true,
+          pvp: false,
+          "allow-nether": true,
+          "spawn-monsters": true,
+          "spawn-animals": true,
+          "spawn-npcs": true,
+          "enable-command-block": false,
           "white-list": false,
           "enforce-whitelist": false,
         },
@@ -729,35 +780,37 @@ test("Expanded server.properties, level-type escaping, banned players, and Live 
     assert.equal(cfgBody.config["level-type"], "minecraft:amplified");
     assert.equal(cfgBody.config["view-distance"], "14");
     assert.equal(cfgBody.config["allow-flight"], "true");
+    assert.equal(cfgBody.config.pvp, "false");
+    assert.equal(cfgBody.config["allow-nether"], "true");
 
     const rawProps = await fs.readFile(path.join(mcDataDir, "server.properties"), "utf8");
     assert.match(rawProps, /level-type=minecraft\\:amplified/);
 
-    // Live Game Rules
+    // Live Game Rules (MC 1.21.1 camelCase, no minecraft: prefix)
     const grGet = await fetch(`${baseUrl}/api/gamerules`, { headers: { Cookie: cookie } });
     assert.equal(grGet.status, 200);
     const grData = await grGet.json();
     assert.equal(grData.online, true);
-    assert.equal(grData.rules.find((r) => r.key === "keep_inventory").value, "false");
-    assert.equal(grData.rules.find((r) => r.key === "fire_spread_radius_around_player").value, "128");
-    assert.equal(grData.rules.find((r) => r.key === "pvp").value, null, "unknown answers are not guessed");
+    assert.equal(grData.rules.find((r) => r.key === "keepInventory").value, "false");
+    assert.equal(grData.rules.find((r) => r.key === "doFireTick").value, "true");
+    assert.equal(grData.rules.find((r) => r.key === "forgiveDeadPlayers").value, null, "unknown answers are not guessed");
 
     const grSet1 = await fetch(`${baseUrl}/api/gamerules`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Cookie: cookie },
-      body: JSON.stringify({ rule: "keep_inventory", value: "true" }),
+      body: JSON.stringify({ rule: "keepInventory", value: "true" }),
     });
     assert.equal(grSet1.status, 200);
     assert.equal((await grSet1.json()).value, "true");
-    assert.equal(gameruleState["minecraft:keep_inventory"], "true");
+    assert.equal(gameruleState.keepInventory, "true");
 
     const grSet2 = await fetch(`${baseUrl}/api/gamerules`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Cookie: cookie },
-      body: JSON.stringify({ rule: "players_sleeping_percentage", value: 0 }),
+      body: JSON.stringify({ rule: "playersSleepingPercentage", value: 0 }),
     });
     assert.equal(grSet2.status, 200);
-    assert.equal(gameruleState["minecraft:players_sleeping_percentage"], "0");
+    assert.equal(gameruleState.playersSleepingPercentage, "0");
 
     // Gamemode, TP, Ban & Pardon
     const gmRes = await fetch(`${baseUrl}/api/players/gamemode`, {
@@ -969,13 +1022,16 @@ test("Chunked World Upload normalizes nested/root archives, guards zip-slip, cre
   }
 });
 
-test("Plugin Manager validates .jar files and Scoped Config Editor enforces strict allowlist", async () => {
+test("Mods Manager validates .jar files in mods/ (with /api/plugins alias) and Scoped Config Editor enforces NeoForge allowlist", async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "mc-panel-files-"));
   const panelDir = path.join(tmpRoot, "panel-data");
   const mcDataDir = path.join(tmpRoot, "mc-data");
-  await fs.mkdir(path.join(mcDataDir, "config"), { recursive: true });
+  await fs.mkdir(path.join(mcDataDir, "config", "voicechat"), { recursive: true });
+  await fs.mkdir(path.join(mcDataDir, "config", "spark"), { recursive: true });
+  await fs.writeFile(path.join(mcDataDir, "config", "neoforge-server.toml"), "[server]\nremoveErroringBlockEntities = false\n", "utf8");
+  await fs.writeFile(path.join(mcDataDir, "config", "voicechat", "voicechat-server.properties"), "port=24454\n", "utf8");
+  await fs.writeFile(path.join(mcDataDir, "config", "spark", "config.json"), '{"backgroundProfiler": true}\n', "utf8");
   await fs.writeFile(path.join(mcDataDir, "purpur.yml"), "verbose: false\n", "utf8");
-  await fs.writeFile(path.join(mcDataDir, "config", "paper-global.yml"), "proxies:\n  velocity:\n    enabled: false\n", "utf8");
   await fs.writeFile(path.join(mcDataDir, "server.properties"), "rcon.password=topsecret\n", "utf8");
 
   const db = createPanelDb(panelDir);
@@ -1006,69 +1062,192 @@ test("Plugin Manager validates .jar files and Scoped Config Editor enforces stri
     const cookie = login.headers.get("set-cookie").split(";")[0];
 
     // Reject non-.jar and fake magic bytes
-    const badExt = await fetch(`${baseUrl}/api/plugins/upload?filename=bad.txt`, {
+    const badExt = await fetch(`${baseUrl}/api/mods/upload?filename=bad.txt`, {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream", Cookie: cookie },
       body: Buffer.from("PK\x03\x04hello"),
     });
     assert.equal(badExt.status, 400);
 
-    const badMagic = await fetch(`${baseUrl}/api/plugins/upload?filename=fake.jar`, {
+    const badMagic = await fetch(`${baseUrl}/api/mods/upload?filename=fake.jar`, {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream", Cookie: cookie },
       body: Buffer.from("NOT-A-JAR-FILE"),
     });
     assert.equal(badMagic.status, 400);
 
-    // Valid .jar upload, list, delete
-    const validJar = buildStoredZip([{ name: "plugin.yml", data: "name: DemoPlugin\nversion: 1.0\n" }]);
-    const upJar = await fetch(`${baseUrl}/api/plugins/upload?filename=DemoPlugin-1.0.jar`, {
+    // Valid .jar upload via /api/mods, stored in /mc-data/mods/, visible via both /api/mods and /api/plugins alias
+    const validJar = buildStoredZip([{ name: "META-INF/neoforge.mods.toml", data: 'modId="demo"\n' }]);
+    const upJar = await fetch(`${baseUrl}/api/mods/upload?filename=DemoMod-1.0.jar`, {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream", Cookie: cookie },
       body: validJar,
     });
     assert.equal(upJar.status, 200);
+    await fs.access(path.join(mcDataDir, "mods", "DemoMod-1.0.jar"));
 
-    const listRes = await fetch(`${baseUrl}/api/plugins`, { headers: { Cookie: cookie } });
+    const listRes = await fetch(`${baseUrl}/api/mods`, { headers: { Cookie: cookie } });
     assert.equal(listRes.status, 200);
     const listJson = await listRes.json();
-    assert.equal(listJson.plugins.length, 1);
-    assert.equal(listJson.plugins[0].name, "DemoPlugin-1.0.jar");
+    assert.equal(listJson.mods.length, 1);
+    assert.equal(listJson.mods[0].name, "DemoMod-1.0.jar");
 
-    const delRes = await fetch(`${baseUrl}/api/plugins/DemoPlugin-1.0.jar`, {
+    const aliasListJson = await (await fetch(`${baseUrl}/api/plugins`, { headers: { Cookie: cookie } })).json();
+    assert.equal(aliasListJson.plugins.length, 1);
+    assert.equal(aliasListJson.plugins[0].name, "DemoMod-1.0.jar");
+
+    const delRes = await fetch(`${baseUrl}/api/mods/DemoMod-1.0.jar`, {
       method: "DELETE",
       headers: { Cookie: cookie },
     });
     assert.equal(delRes.status, 200);
-    assert.equal((await (await fetch(`${baseUrl}/api/plugins`, { headers: { Cookie: cookie } })).json()).plugins.length, 0);
+    assert.equal((await (await fetch(`${baseUrl}/api/mods`, { headers: { Cookie: cookie } })).json()).mods.length, 0);
 
-    // Scoped config allowlist
+    // Scoped config allowlist (NeoForge 1.21.1)
     const cfgList = await (await fetch(`${baseUrl}/api/files/configs`, { headers: { Cookie: cookie } })).json();
     assert.deepEqual(
       cfgList.files.map((f) => f.path),
-      ["purpur.yml", "config/paper-global.yml"]
+      [
+        "config/voicechat/voicechat-server.properties",
+        "config/neoforge-server.toml",
+        "config/spark/config.json",
+      ]
     );
 
-    const readOk = await fetch(`${baseUrl}/api/files/configs/content?path=purpur.yml`, {
+    const readOk = await fetch(`${baseUrl}/api/files/configs/content?path=config/neoforge-server.toml`, {
       headers: { Cookie: cookie },
     });
     assert.equal(readOk.status, 200);
-    assert.equal((await readOk.json()).content, "verbose: false\n");
+    assert.equal((await readOk.json()).content, "[server]\nremoveErroringBlockEntities = false\n");
 
     const writeOk = await fetch(`${baseUrl}/api/files/configs/content`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Cookie: cookie },
-      body: JSON.stringify({ path: "purpur.yml", content: "verbose: true\n" }),
+      body: JSON.stringify({ path: "config/neoforge-server.toml", content: "[server]\nremoveErroringBlockEntities = true\n" }),
     });
     assert.equal(writeOk.status, 200);
-    assert.equal(await fs.readFile(path.join(mcDataDir, "purpur.yml"), "utf8"), "verbose: true\n");
+    assert.equal(
+      await fs.readFile(path.join(mcDataDir, "config", "neoforge-server.toml"), "utf8"),
+      "[server]\nremoveErroringBlockEntities = true\n"
+    );
 
-    for (const forbidden of ["../server.properties", "server.properties", ".env", "../../etc/passwd", "ops.json"]) {
+    for (const forbidden of ["purpur.yml", "../server.properties", "server.properties", ".env", "../../etc/passwd", "ops.json"]) {
       const blockedRead = await fetch(
         `${baseUrl}/api/files/configs/content?path=${encodeURIComponent(forbidden)}`,
         { headers: { Cookie: cookie } }
       );
       assert.ok(blockedRead.status === 400 || blockedRead.status === 403, `Expected block for ${forbidden}`);
+    }
+  } finally {
+    server.close();
+    db.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("Public modpack manifest and downloads allowlist work without auth and block traversal", async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "mc-panel-modpack-"));
+  const panelDir = path.join(tmpRoot, "panel-data");
+  const downloadsDir = path.join(tmpRoot, "downloads");
+  await fs.mkdir(downloadsDir, { recursive: true });
+
+  const coreZip = buildStoredZip([{ name: "mods/dragon.jar", data: "fake-dragon-mod" }]);
+  await fs.writeFile(path.join(downloadsDir, "HTTYD-Core-Required.zip"), coreZip);
+  await fs.writeFile(path.join(downloadsDir, "evil.zip"), Buffer.from("should-not-download"));
+  await fs.writeFile(
+    path.join(downloadsDir, "modpack-manifest.json"),
+    JSON.stringify({
+      version: "Minecraft 1.21.1 · NeoForge 21.1.268",
+      voicePort: 24454,
+      secretField: "MUST_NOT_LEAK",
+      packs: [
+        {
+          id: "core",
+          filename: "HTTYD-Core-Required.zip",
+          name: "HTTYD Core Pack",
+          badge: "Required",
+          required: true,
+          description: "Required core mods",
+          modCount: 42,
+          sha256: "a".repeat(64),
+          hostPath: "/root/secret/path",
+        },
+        {
+          id: "evil",
+          filename: "evil.zip",
+          name: "Evil Pack",
+        },
+      ],
+    }),
+    "utf8"
+  );
+
+  const db = createPanelDb(panelDir);
+  db.seedAdminIfMissing("admin", hashPassword("AdminPass123!"));
+
+  const { app } = createApp({
+    db,
+    panelDataDir: panelDir,
+    downloadsDir,
+    skipSeed: true,
+    auth: createAuth({ db, sessionSecret: "0123456789abcdef0123456789abcdef" }),
+    dockerService: {
+      getTaLockStatus: async () => ({ locked: false }),
+      getServerSummary: async () => ({ state: "Offline", cpuPercent: 0, memUsedBytes: 0, memLimitBytes: 1000, uptimeSeconds: 0 }),
+    },
+    rconService: { sendCommand: async () => "" },
+    slpService: { ping: async () => ({ online: 0, max: 10, players: [] }) },
+    mcDataService: { getWorldDiskUsage: async () => 0 },
+  });
+
+  const { server, baseUrl } = await startTestServer(app);
+  try {
+    // 1. /api/modpack works without login and leaks no unexpected/secret fields
+    const metaRes = await fetch(`${baseUrl}/api/modpack`);
+    assert.equal(metaRes.status, 200);
+    const meta = await metaRes.json();
+    assert.equal(meta.version, "Minecraft 1.21.1 · NeoForge 21.1.268");
+    assert.equal(meta.serverAddress, "mc.ifs21009.fun");
+    assert.equal(meta.voicePort, 24454);
+    assert.equal("secretField" in meta, false);
+    assert.equal(meta.packs.length, 3);
+    assert.equal(meta.packs.some((p) => p.filename === "evil.zip"), false);
+
+    const core = meta.packs.find((p) => p.filename === "HTTYD-Core-Required.zip");
+    assert.equal(core.available, true);
+    assert.equal(core.sizeBytes, coreZip.length);
+    assert.equal(core.modCount, 42);
+    assert.equal(core.sha256, "a".repeat(64));
+    assert.equal(core.url, "/downloads/HTTYD-Core-Required.zip");
+    assert.equal("hostPath" in core, false);
+
+    const visuals = meta.packs.find((p) => p.filename === "HTTYD-Visuals-QoL-Optional.zip");
+    assert.equal(visuals.available, false);
+    assert.equal(visuals.sizeBytes, 0);
+
+    // 2. Allowed ZIP streams properly with Content-Type: application/zip and HEAD works
+    const headRes = await fetch(`${baseUrl}/downloads/HTTYD-Core-Required.zip`, { method: "HEAD" });
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers.get("content-type"), "application/zip");
+    assert.equal(headRes.headers.get("content-length"), String(coreZip.length));
+    assert.equal(headRes.headers.get("x-content-type-options"), "nosniff");
+
+    const dlRes = await fetch(`${baseUrl}/downloads/HTTYD-Core-Required.zip`);
+    assert.equal(dlRes.status, 200);
+    assert.equal(dlRes.headers.get("content-type"), "application/zip");
+    assert.match(dlRes.headers.get("content-disposition"), /attachment;\s*filename="HTTYD-Core-Required\.zip"/);
+    assert.deepEqual(Buffer.from(await dlRes.arrayBuffer()), coreZip);
+
+    // 3. Disallowed & traversal paths return 404
+    for (const badPath of [
+      "/downloads/evil.zip",
+      "/downloads/HTTYD-Visuals-QoL-Optional.zip",
+      "/downloads/..%2Fpanel.db",
+      "/downloads/../panel.db",
+      "/downloads/modpack-manifest.json",
+    ]) {
+      const badRes = await fetch(`${baseUrl}${badPath}`);
+      assert.equal(badRes.status, 404, `Expected 404 for ${badPath}`);
     }
   } finally {
     server.close();

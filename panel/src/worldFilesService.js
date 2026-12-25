@@ -12,22 +12,23 @@ const { assertValidSyntax } = require("./textValidation");
 const execFileAsync = promisify(execFile);
 
 const ALLOWED_SCOPED_CONFIG_FILES = [
-  "purpur.yml",
-  "config/paper-world-defaults.yml",
-  "config/paper-global.yml",
-  "spigot.yml",
-  "bukkit.yml",
-  "commands.yml",
+  "config/voicechat/voicechat-server.properties",
+  "config/neoforge-server.toml",
+  "config/neoforge-common.toml",
+  "config/supplementaries-common.toml",
+  "config/waystones-common.toml",
+  "config/bettercombat/server.json5",
+  "config/spark/config.json",
 ];
 
 const ALLOWED_SCOPED_CONFIG_SET = new Set(ALLOWED_SCOPED_CONFIG_FILES);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PLUGIN_NAME_RE = /^[A-Za-z0-9._+-]{1,120}\.jar$/i;
+const MOD_NAME_RE = /^[A-Za-z0-9._+-]{1,120}\.jar$/i;
 
 const MAX_CHUNK_BYTES = 25 * 1024 * 1024;
 const MAX_TOTAL_CHUNKS = 500;
 const MAX_WORLD_UPLOAD_BYTES = 8 * 1024 * 1024 * 1024; // 8 GiB
-const MAX_PLUGIN_BYTES = 80 * 1024 * 1024;
+const MAX_PLUGIN_BYTES = 120 * 1024 * 1024; // 120 MB for large NeoForge mods
 const MAX_CONFIG_BYTES = 512 * 1024;
 const STALE_UPLOAD_TTL_MS = 6 * 60 * 60 * 1000;
 
@@ -297,7 +298,7 @@ function createWorldFilesService({
   backupService,
 }) {
   const tmpUploadsDir = path.join(panelDataDir, "tmp-uploads");
-  const pluginsDir = path.join(mcDataDir, "plugins");
+  const modsDir = path.join(mcDataDir, "mods");
   const worldDir = path.join(mcDataDir, "world");
   const installingIds = new Set();
 
@@ -308,13 +309,13 @@ function createWorldFilesService({
     return uploadId.trim();
   }
 
-  function validatePluginFilename(filename) {
+  function validateModFilename(filename) {
     if (
       typeof filename !== "string" ||
       path.basename(filename) !== filename ||
-      !PLUGIN_NAME_RE.test(filename)
+      !MOD_NAME_RE.test(filename)
     ) {
-      throw httpError("Invalid plugin filename (must be safe name ending in .jar)", 400);
+      throw httpError("Invalid mod filename (must be safe name ending in .jar)", 400);
     }
     return filename;
   }
@@ -658,59 +659,61 @@ function createWorldFilesService({
     });
   }
 
-  async function listPlugins() {
+  async function listMods() {
     let entries = [];
     try {
-      entries = await fs.readdir(pluginsDir, { withFileTypes: true });
+      entries = await fs.readdir(modsDir, { withFileTypes: true });
     } catch (err) {
       if (err.code === "ENOENT") return [];
       throw err;
     }
 
-    const plugins = [];
+    const mods = [];
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".jar")) continue;
-      const fullPath = path.join(pluginsDir, entry.name);
+      const fullPath = path.join(modsDir, entry.name);
       const st = await fs.stat(fullPath);
-      plugins.push({
+      mods.push({
         name: entry.name,
         sizeBytes: st.size,
         updatedAt: st.mtime.toISOString(),
       });
     }
-    plugins.sort((a, b) => a.name.localeCompare(b.name));
-    return plugins;
+    mods.sort((a, b) => a.name.localeCompare(b.name));
+    return mods;
   }
 
-  async function uploadPlugin({ filename, stream }) {
-    const cleanName = validatePluginFilename(filename);
-    await fs.mkdir(pluginsDir, { recursive: true });
-    const tmpPath = path.join(pluginsDir, `.upload-${Date.now()}-${cleanName}`);
-    const destPath = path.join(pluginsDir, cleanName);
+  async function uploadMod({ filename, stream }) {
+    const cleanName = validateModFilename(filename);
+    await fs.mkdir(modsDir, { recursive: true });
+    const tmpPath = path.join(modsDir, `.upload-${Date.now()}-${cleanName}`);
+    const destPath = path.join(modsDir, cleanName);
 
     try {
-      const sizeBytes = await streamToFileWithLimit(stream, tmpPath, MAX_PLUGIN_BYTES, "Plugin .jar");
+      const sizeBytes = await streamToFileWithLimit(stream, tmpPath, MAX_PLUGIN_BYTES, "Mod .jar");
       if (sizeBytes < 4) {
-        throw httpError("Invalid .jar plugin file (file too small)", 400);
+        throw httpError("Invalid .jar mod file (file too small)", 400);
       }
       const fh = await fs.open(tmpPath, "r");
       try {
         const magic = Buffer.allocUnsafe(4);
         await fh.read(magic, 0, 4, 0);
         if (magic[0] !== 0x50 || magic[1] !== 0x4b || magic[2] !== 0x03 || magic[3] !== 0x04) {
-          throw httpError("Invalid .jar plugin file (missing ZIP/JAR header)", 400);
+          throw httpError("Invalid .jar mod file (missing ZIP/JAR header)", 400);
         }
       } finally {
         await fh.close();
       }
       await fs.rename(tmpPath, destPath);
       const st = await fs.stat(destPath);
+      const entry = {
+        name: cleanName,
+        sizeBytes: st.size,
+        updatedAt: st.mtime.toISOString(),
+      };
       return {
-        plugin: {
-          name: cleanName,
-          sizeBytes: st.size,
-          updatedAt: st.mtime.toISOString(),
-        },
+        mod: entry,
+        plugin: entry,
         restartRequired: true,
       };
     } catch (err) {
@@ -719,14 +722,14 @@ function createWorldFilesService({
     }
   }
 
-  async function deletePlugin(filename) {
-    const cleanName = validatePluginFilename(filename);
-    const target = path.join(pluginsDir, cleanName);
+  async function deleteMod(filename) {
+    const cleanName = validateModFilename(filename);
+    const target = path.join(modsDir, cleanName);
     try {
       await fs.unlink(target);
     } catch (err) {
       if (err.code === "ENOENT") {
-        throw httpError(`Plugin not found: ${cleanName}`, 404);
+        throw httpError(`Mod not found: ${cleanName}`, 404);
       }
       throw err;
     }
@@ -791,9 +794,12 @@ function createWorldFilesService({
     abortWorldUpload,
     completeWorldUpload,
     resetWorld,
-    listPlugins,
-    uploadPlugin,
-    deletePlugin,
+    listMods,
+    uploadMod,
+    deleteMod,
+    listPlugins: listMods,
+    uploadPlugin: uploadMod,
+    deletePlugin: deleteMod,
     listScopedConfigFiles,
     readScopedConfigFile,
     writeScopedConfigFile,

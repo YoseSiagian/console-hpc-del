@@ -3,9 +3,9 @@
 // Server Config: server.properties and game rules in one searchable list. Uses the helpers from app.js.
 
 const COMMON_SETTINGS = [
-  "motd", "max-players", "difficulty", "gamemode", "white-list", "pvp", "keep_inventory",
-  "players_sleeping_percentage", "mob_griefing", "advance_time", "advance_weather",
-  "fire_spread_radius_around_player", "view-distance", "simulation-distance",
+  "motd", "max-players", "difficulty", "gamemode", "white-list", "pvp", "keepInventory",
+  "playersSleepingPercentage", "mobGriefing", "doDaylightCycle", "doWeatherCycle",
+  "doFireTick", "view-distance", "simulation-distance",
 ];
 
 const cfg = {

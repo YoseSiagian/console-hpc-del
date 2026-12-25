@@ -13,7 +13,7 @@ const PERM_LABELS = {
   console_send: "Kirim Command RCON & Game Rules",
   players_manage: "Kelola Pemain (Gamemode, TP, Ban, OP, Whitelist)",
   config_edit: "Edit server.properties & Game Rules",
-  backup_manage: "Kelola Backup, Upload World & Plugins",
+  backup_manage: "Kelola Backup, Upload World & Mods",
   files_manage: "File Manager (akses penuh, setara admin server)",
 };
 
@@ -341,6 +341,180 @@ function renderCheckIconSvg() {
   return svg;
 }
 
+function makeCopyButton(value, label = "Copy", toastLabel = "Disalin", btnClass = "btn btn-sm btn-primary") {
+  const btn = h("button", { type: "button", className: btnClass }, label);
+  let resetTimer = null;
+  btn.addEventListener("click", async () => {
+    const val = String(value || "").trim();
+    if (!val || val === "-") return;
+    try {
+      await copyText(val);
+      clearTimeout(resetTimer);
+      btn.textContent = "";
+      btn.appendChild(renderCheckIconSvg());
+      btn.appendChild(document.createTextNode("Copied!"));
+      btn.classList.add("btn-copied");
+      showToast(`${toastLabel}: ${val}`);
+      resetTimer = setTimeout(() => {
+        btn.classList.remove("btn-copied");
+        btn.textContent = label;
+      }, 2000);
+    } catch {
+      showToast("Gagal menyalin", true);
+    }
+  });
+  return btn;
+}
+
+const DEFAULT_MODPACK_DATA = {
+  version: "Minecraft 1.21.1 · NeoForge 21.1.268",
+  serverAddress: "mc.ifs21009.fun",
+  lanAddress: "172.22.44.36:25565",
+  voicePort: 24454,
+  packs: [
+    {
+      id: "core",
+      filename: "HTTYD-Core-Required.zip",
+      name: "HTTYD Core Pack",
+      badge: "Required",
+      required: true,
+      description: "Core NeoForge 1.21.1 mods required to join the server (dragons, worldgen, combat, voice chat, optimizations).",
+      modCount: null,
+      sha256: null,
+      available: false,
+      sizeBytes: 0,
+      url: "/downloads/HTTYD-Core-Required.zip",
+    },
+    {
+      id: "visuals",
+      filename: "HTTYD-Visuals-QoL-Optional.zip",
+      name: "Visuals, QoL & Music",
+      badge: "Optional",
+      required: false,
+      description: "Optional client-side visuals, ambient sounds, music, minimap, and quality-of-life extras.",
+      modCount: null,
+      sha256: null,
+      available: false,
+      sizeBytes: 0,
+      url: "/downloads/HTTYD-Visuals-QoL-Optional.zip",
+    },
+    {
+      id: "voxy",
+      filename: "HTTYD-Voxy-Addon-Optional.zip",
+      name: "Voxy Distant Terrain",
+      badge: "Optional — GPU",
+      required: false,
+      description: "Optional ultra-long LOD terrain addon. Recommended only for dedicated GPUs.",
+      modCount: null,
+      sha256: null,
+      available: false,
+      sizeBytes: 0,
+      url: "/downloads/HTTYD-Voxy-Addon-Optional.zip",
+    },
+  ],
+};
+
+let lastModpackData = DEFAULT_MODPACK_DATA;
+
+function renderModpackCard(container, data) {
+  if (!container) return;
+  const info = data || DEFAULT_MODPACK_DATA;
+  const serverAddress = info.serverAddress || "mc.ifs21009.fun";
+  const versionText = info.version || "Minecraft 1.21.1 · NeoForge 21.1.268";
+  const voicePort = info.voicePort || 24454;
+  const packs = Array.isArray(info.packs) && info.packs.length ? info.packs : DEFAULT_MODPACK_DATA.packs;
+
+  const ipBar = h("div", { className: "modpack-ip-bar" },
+    h("div", {},
+      h("span", { className: "address-label" }, "Server IP (Public — Singapore Relay)"),
+      h("div", { className: "address-box" },
+        h("code", {}, serverAddress),
+        makeCopyButton(serverAddress, "Copy IP", "Alamat disalin", "btn btn-sm btn-primary")
+      )
+    )
+  );
+
+  const packCards = packs.map((pack) => {
+    const isGpu = /gpu/i.test(pack.badge || "");
+    const badgeClass = pack.required ? "badge badge-running" : isGpu ? "badge badge-warn" : "badge badge-role";
+
+    const metaParts = [];
+    if (pack.available && pack.sizeBytes > 0) {
+      metaParts.push(h("span", {}, formatBytes(pack.sizeBytes)));
+    }
+    if (Number.isInteger(pack.modCount) && pack.modCount > 0) {
+      metaParts.push(h("span", {}, `${pack.modCount} mods`));
+    }
+    if (pack.sha256) {
+      const shortSha = pack.sha256.slice(0, 12);
+      metaParts.push(
+        h("span", { className: "modpack-sha", title: `SHA-256: ${pack.sha256}` },
+          h("code", {}, shortSha),
+          makeCopyButton(pack.sha256, "Copy SHA", "SHA-256 disalin", "btn btn-xs btn-ghost")
+        )
+      );
+    }
+
+    const actionEl = pack.available
+      ? h("a", {
+          className: `btn btn-sm ${pack.required ? "btn-primary" : "btn-ghost"} full-width`,
+          href: pack.url || `/downloads/${pack.filename}`,
+          download: pack.filename,
+        }, `Download ${pack.filename.endsWith(".zip") ? ".zip" : ""}`.trim())
+      : h("span", { className: "modpack-pending" }, "Preparing bundle...");
+
+    return h("article", { className: "modpack-pack" },
+      h("div", { className: "modpack-pack-head" },
+        h("strong", {}, pack.name),
+        h("span", { className: badgeClass }, pack.badge || (pack.required ? "Required" : "Optional"))
+      ),
+      h("p", { className: "modpack-pack-desc" }, pack.description || ""),
+      metaParts.length ? h("div", { className: "modpack-pack-meta" }, ...metaParts) : null,
+      actionEl
+    );
+  });
+
+  const setup = h("div", { className: "modpack-setup" },
+    h("h3", {}, "SKlauncher Quick Setup (4 Langkah)"),
+    h("ol", { className: "modpack-steps" },
+      h("li", {}, "Create a ", h("strong", {}, "Minecraft 1.21.1 · NeoForge "), h("code", {}, "21.1.268"), " profile in SKlauncher with ", h("strong", {}, "4–6 GB RAM"), "."),
+      h("li", {}, "Download & unzip ", h("code", {}, "HTTYD-Core-Required.zip"), " into your instance folder (", h("code", {}, "mods/"), ")."),
+      h("li", {}, h("em", {}, "(Optional)"), " Unzip ", h("code", {}, "HTTYD-Visuals-QoL-Optional.zip"), " (and/or ", h("code", {}, "HTTYD-Voxy-Addon-Optional.zip"), " for strong GPUs) into the same folder."),
+      h("li", {}, "Join ", h("code", {}, serverAddress), " and press ", h("code", {}, "V"), " in-game to configure Simple Voice Chat.")
+    )
+  );
+
+  const card = h("div", { className: "card modpack-card" },
+    h("div", { className: "card-header" },
+      h("h2", {}, "Join & Modpack Downloads"),
+      h("div", { className: "modpack-badges" },
+        h("span", { className: "badge badge-role" }, versionText),
+        h("span", { className: "badge badge-running" }, `Voice Chat UDP ${voicePort}`)
+      )
+    ),
+    ipBar,
+    h("div", { className: "modpack-grid" }, ...packCards),
+    setup
+  );
+
+  container.replaceChildren(card);
+}
+
+function renderAllModpackSlots(data) {
+  lastModpackData = data || DEFAULT_MODPACK_DATA;
+  renderModpackCard($("#login-modpack-slot"), lastModpackData);
+  renderModpackCard($("#tab-modpack-slot"), lastModpackData);
+}
+
+async function refreshModpack() {
+  try {
+    const data = await api("/api/modpack");
+    renderAllModpackSlots(data);
+  } catch {
+    renderAllModpackSlots(lastModpackData);
+  }
+}
+
 $$(".btn-copy").forEach((btn) => {
   let resetTimer = null;
   const origText = btn.textContent || "Copy";
@@ -570,6 +744,9 @@ function renderTpsDisplay(tpsData, serverState) {
   }
   if (tpsData.tps15m !== null && tpsData.tps15m !== undefined) {
     parts.push(`15m: ${Number(tpsData.tps15m).toFixed(1)}`);
+  }
+  if (tpsData.mspt !== null && tpsData.mspt !== undefined) {
+    parts.push(`MSPT: ${Number(tpsData.mspt).toFixed(1)} ms`);
   }
   subEl.textContent = parts.length > 0 ? parts.join(" • ") : "Normal: 20.0";
 }
@@ -870,31 +1047,31 @@ async function refreshBackups() {
   }
 }
 
-async function refreshPlugins() {
+async function refreshMods() {
   if (!hasPerm("backup_manage")) return;
   try {
-    const data = await api("/api/plugins");
-    const listEl = $("#plugins-list");
+    const data = await api("/api/mods");
+    const listEl = $("#mods-list");
     listEl.innerHTML = "";
-    const plugins = data.plugins || [];
-    if (plugins.length === 0) {
+    const mods = data.mods || [];
+    if (mods.length === 0) {
       const empty = document.createElement("div");
       empty.className = "stack-row muted";
-      empty.textContent = "Belum ada plugin .jar terpasang.";
+      empty.textContent = "Belum ada mod .jar terpasang.";
       listEl.appendChild(empty);
       return;
     }
-    for (const p of plugins) {
+    for (const m of mods) {
       const row = document.createElement("div");
       row.className = "stack-row";
 
       const meta = document.createElement("div");
       meta.className = "stack-row-meta";
       const title = document.createElement("strong");
-      title.textContent = p.name;
+      title.textContent = m.name;
       const sub = document.createElement("span");
       sub.className = "muted xsmall";
-      sub.textContent = `${formatBytes(p.sizeBytes)} • Diubah ${formatWibDate(p.updatedAt)}`;
+      sub.textContent = `${formatBytes(m.sizeBytes)} • Diubah ${formatWibDate(m.updatedAt)}`;
       meta.appendChild(title);
       meta.appendChild(sub);
 
@@ -903,11 +1080,11 @@ async function refreshPlugins() {
       delBtn.className = "btn btn-sm btn-danger";
       delBtn.textContent = "Delete";
       delBtn.addEventListener("click", async () => {
-        if (!confirm(`Hapus plugin "${p.name}"? (Perlu Restart server agar nonaktif)`)) return;
+        if (!confirm(`Hapus mod "${m.name}"? (Perlu Restart server agar nonaktif)`)) return;
         try {
-          await api(`/api/plugins/${encodeURIComponent(p.name)}`, { method: "DELETE" });
-          showToast(`Plugin ${p.name} dihapus (restart server untuk menerapkan)`);
-          refreshPlugins();
+          await api(`/api/mods/${encodeURIComponent(m.name)}`, { method: "DELETE" });
+          showToast(`Mod ${m.name} dihapus (restart server untuk menerapkan)`);
+          refreshMods();
         } catch (err) {
           showToast(err.message, true);
         }
@@ -926,7 +1103,7 @@ function refreshFilesTab(path) {
   $("#fm-card").classList.toggle("hidden", !hasPerm("files_manage"));
   $("#files-shortcuts").classList.toggle("hidden", !hasPerm("backup_manage"));
   openFolder(path ?? fm.path, { push: false });
-  refreshPlugins();
+  refreshMods();
   refreshQuickConfigs();
 }
 
@@ -1171,6 +1348,7 @@ function activateTab(tabName, filesPath) {
   if (tabName === "backups") refreshBackups();
   if (tabName === "files") refreshFilesTab(filesPath);
   if (tabName === "users") refreshUsers();
+  if (tabName === "modpack") refreshModpack();
 }
 
 function showLoginView() {
@@ -1546,32 +1724,32 @@ $("#btn-reset-world").addEventListener("click", async () => {
   }
 });
 
-// Plugin Manager
-$("#btn-refresh-plugins").addEventListener("click", refreshPlugins);
+// Mods Manager
+$("#btn-refresh-mods").addEventListener("click", refreshMods);
 
-$("#btn-upload-plugin").addEventListener("click", async () => {
-  const fileInput = $("#plugin-upload-file");
+$("#btn-upload-mod").addEventListener("click", async () => {
+  const fileInput = $("#mod-upload-file");
   const file = fileInput.files?.[0];
   if (!file) {
-    showToast("Pilih file plugin .jar terlebih dahulu", true);
+    showToast("Pilih file mod .jar terlebih dahulu", true);
     return;
   }
   if (!file.name.toLowerCase().endsWith(".jar")) {
     showToast("Hanya file .jar yang diperbolehkan", true);
     return;
   }
-  const btn = $("#btn-upload-plugin");
+  const btn = $("#btn-upload-mod");
   btn.disabled = true;
   try {
-    await api(`/api/plugins/upload?filename=${encodeURIComponent(file.name)}`, {
+    await api(`/api/mods/upload?filename=${encodeURIComponent(file.name)}`, {
       method: "POST",
       rawBody: true,
       headers: { "Content-Type": "application/octet-stream" },
       body: file,
     });
     fileInput.value = "";
-    showToast(`Plugin ${file.name} terunggah (restart server untuk memuat plugin)`);
-    refreshPlugins();
+    showToast(`Mod ${file.name} terunggah (restart server untuk memuat mod)`);
+    refreshMods();
   } catch (err) {
     showToast(err.message, true);
   } finally {
@@ -1647,6 +1825,8 @@ $$("#nav-tabs .tab").forEach((tab) => {
 
 // Runs after files.js and settings.js are loaded.
 document.addEventListener("DOMContentLoaded", async () => {
+  renderAllModpackSlots(DEFAULT_MODPACK_DATA);
+  refreshModpack();
   try {
     const res = await api("/api/auth/me");
     showAppView(res.user);

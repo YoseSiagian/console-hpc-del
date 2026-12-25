@@ -163,7 +163,7 @@ function editFile(path) {
   let version;
   return openEditor({
     path,
-    note: /^(plugins|config)\/|^[^/]+\.(yml|properties)$/.test(path)
+    note: /^(mods|plugins|config)\/|^[^/]+\.(yml|toml|properties)$/.test(path)
       ? "Aktif setelah server direstart"
       : "",
     load: async () => {
@@ -181,7 +181,7 @@ function editFile(path) {
   });
 }
 
-// Shortcut for the Purpur/Paper files, also for users without full file access.
+// Shortcut for the NeoForge server config files, also for users without full file access.
 function editQuickConfig(path) {
   return openEditor({
     path,
@@ -255,8 +255,8 @@ function renderFmNotice() {
     text = "File di sini dihapus permanen setelah 30 hari.";
   } else if (isLockedWorld(fm.path)) {
     text = "Server sedang menyala, jadi file world hanya bisa dilihat dan diunduh. Matikan server untuk mengubahnya.";
-  } else if (/^mods(\/|$)/.test(fm.path)) {
-    text = "Server ini memakai Purpur, yang menjalankan plugin, bukan mod Fabric atau Forge. File di folder mods tidak akan dimuat. Taruh plugin di folder plugins.";
+  } else if (/^plugins(\/|$)/.test(fm.path)) {
+    text = "Server ini memakai NeoForge 1.21.1, yang menjalankan mod di folder mods/, bukan plugin.";
   }
   $("#fm-notice").textContent = text;
   $("#fm-notice").classList.toggle("hidden", !text);

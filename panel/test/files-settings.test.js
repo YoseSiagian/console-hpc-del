@@ -185,7 +185,9 @@ test("settings only touch what changed and keep special characters intact", asyn
   await fs.writeFile(mc("server.properties"), "#c\nmotd=Halo\\: \\u00A7aDunia\nrcon.password=a\\=b\npvp=true\nmax-players=10\n");
   const before = (await api("GET", "/api/config")).body;
   assert.equal(before.config.motd, "Halo: §aDunia");
-  assert.ok(!before.properties.some((s) => s.key === "pvp"), "dead settings are not offered");
+  for (const key of ["pvp", "allow-nether", "spawn-monsters", "spawn-animals", "spawn-npcs", "enable-command-block"]) {
+    assert.ok(before.properties.some((s) => s.key === key), `MC 1.21.1 property ${key} must be offered`);
+  }
 
   const res = await api("PUT", "/api/config", { config: { motd: "A=1\n§cB \\o/", "max-players": 10 } });
   assert.deepEqual(res.body.changed, ["motd"]);
@@ -194,7 +196,7 @@ test("settings only touch what changed and keep special characters intact", asyn
     "#c\nmotd=A\\=1\\n\\u00a7cB \\\\o/\nrcon.password=a\\=b\npvp=true\nmax-players=10\n"
   );
   assert.equal((await api("GET", "/api/config")).body.config.motd, "A=1\n§cB \\o/");
-  for (const config of [{ pvp: "true" }, { "max-players": "0" }, { "max-players": "" }, { motd: "" }, { "level-seed": "a\nb" }]) {
+  for (const config of [{ "not-a-real-key": "true" }, { pvp: "maybe" }, { "max-players": "0" }, { "max-players": "" }, { motd: "" }, { "level-seed": "a\nb" }]) {
     assert.equal((await api("PUT", "/api/config", { config })).status, 400, JSON.stringify(config));
   }
 });
@@ -225,14 +227,14 @@ test("settings that can change live do, and the server cannot undo other saved c
   assert.equal((await p.api("GET", "/api/status")).body.restartNeeded, false);
 });
 
-test("game rule answers from Purpur 26.3 are understood", () => {
+test("game rule answers from MC 1.21.1 NeoForge and Purpur are understood", () => {
   const { parseGameruleResponse } = require("../src/server");
   const bool = { type: "bool" };
   const int = { type: "int" };
-  assert.equal(parseGameruleResponse("Game rule pvp is currently set to true", bool), "true");
-  assert.equal(parseGameruleResponse("Game rule random_tick_speed is currently set to 3", int), "3");
-  assert.equal(parseGameruleResponse("Gamerule pvp is currently set to: false", bool), "false");
-  assert.equal(parseGameruleResponse("Game rule pvp is currently set to 3", bool), null);
+  assert.equal(parseGameruleResponse("Game rule keepInventory is currently set to true", bool), "true");
+  assert.equal(parseGameruleResponse("Game rule randomTickSpeed is currently set to 3", int), "3");
+  assert.equal(parseGameruleResponse("Gamerule keepInventory is currently set to: false", bool), "false");
+  assert.equal(parseGameruleResponse("Game rule keepInventory is currently set to 3", bool), null);
   assert.equal(parseGameruleResponse("Incorrect argument for command", int), null);
 });
 
@@ -241,15 +243,15 @@ test("game rules are checked before they reach the server", async (t) => {
   const sent = [];
   p.state.onCommand = async (cmd) => {
     sent.push(cmd);
-    return "Game rule random_tick_speed is now set to 5";
+    return "Gamerule randomTickSpeed is now set to: 5";
   };
-  assert.equal((await p.api("PUT", "/api/gamerules", { rule: "pvp", value: "true" })).status, 409);
+  assert.equal((await p.api("PUT", "/api/gamerules", { rule: "keepInventory", value: "true" })).status, 409);
   p.state.running = true;
-  for (const body of [{ rule: "pvp", value: "yes" }, { rule: "random_tick_speed", value: "3 4" }, { rule: "random_tick_speed", value: -1 }, { rule: "stop" }]) {
+  for (const body of [{ rule: "keepInventory", value: "yes" }, { rule: "randomTickSpeed", value: "3 4" }, { rule: "randomTickSpeed", value: -1 }, { rule: "stop" }]) {
     assert.equal((await p.api("PUT", "/api/gamerules", body)).status, 400, JSON.stringify(body));
   }
   assert.deepEqual(sent, []);
-  const ok = await p.api("PUT", "/api/gamerules", { rule: "random_tick_speed", value: 5 });
+  const ok = await p.api("PUT", "/api/gamerules", { rule: "randomTickSpeed", value: 5 });
   assert.deepEqual([ok.status, ok.body.value], [200, "5"]);
-  assert.deepEqual(sent, ["gamerule minecraft:random_tick_speed 5"]);
+  assert.deepEqual(sent, ["gamerule randomTickSpeed 5"]);
 });

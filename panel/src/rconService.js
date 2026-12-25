@@ -31,14 +31,29 @@ function parseListOutput(raw) {
   return { online, max, players, raw: clean };
 }
 
+function isUnknownCommandOutput(raw) {
+  return /unknown(?: or incomplete)? command|incorrect argument|no permission|you do not have permission/i.test(
+    String(raw || "")
+  );
+}
+
 function parseTpsOutput(raw) {
   const clean = stripMcColors(raw).trim();
   let tps5s = null;
   let tps1m = null;
   let tps5m = null;
   let tps15m = null;
+  let mspt = null;
+
+  if (isUnknownCommandOutput(clean)) {
+    return { tps5s, tps1m, tps5m, tps15m, raw: clean };
+  }
 
   const labeledMatch = clean.match(/TPS from last\s*([^:]+):\s*([^\r\n]+)/i);
+  const neoforgeMatch =
+    clean.match(/Overall:\s*Mean tick time:\s*(\d+(?:\.\d+)?)\s*ms\.\s*Mean TPS:\s*(\d+(?:\.\d+)?)/i) ||
+    clean.match(/Mean tick time:\s*(\d+(?:\.\d+)?)\s*ms\.\s*Mean TPS:\s*(\d+(?:\.\d+)?)/i);
+
   if (labeledMatch) {
     const labels = labeledMatch[1]
       .split(",")
@@ -63,6 +78,11 @@ function parseTpsOutput(raw) {
       const firstValid = values.find((v) => Number.isFinite(v));
       if (firstValid !== undefined) tps1m = firstValid;
     }
+  } else if (neoforgeMatch) {
+    const parsedMspt = Number(neoforgeMatch[1]);
+    const parsedTps = Number(neoforgeMatch[2]);
+    if (Number.isFinite(parsedMspt)) mspt = parsedMspt;
+    if (Number.isFinite(parsedTps)) tps1m = parsedTps;
   } else {
     const afterColon = clean.includes(":") ? clean.slice(clean.indexOf(":") + 1) : clean;
     const nums = [...afterColon.matchAll(/\*?\s*(\d+(?:\.\d+)?)/g)]
@@ -75,13 +95,17 @@ function parseTpsOutput(raw) {
     }
   }
 
-  return {
+  const result = {
     tps5s,
     tps1m,
     tps5m,
     tps15m,
     raw: clean,
   };
+  if (mspt !== null) {
+    result.mspt = mspt;
+  }
+  return result;
 }
 
 function createRconService({
@@ -270,8 +294,14 @@ function createRconService({
     if (!force && cachedTps && now - cachedTpsAt < cacheTtlMs) {
       return { ...cachedTps, cached: true };
     }
-    const raw = await sendCommand("tps");
-    const parsed = parseTpsOutput(raw);
+    let parsed = { tps5s: null, tps1m: null, tps5m: null, tps15m: null, raw: "" };
+    for (const cmd of ["spark tps", "neoforge tps", "tps"]) {
+      const raw = await sendCommand(cmd);
+      parsed = parseTpsOutput(raw);
+      if (!isUnknownCommandOutput(raw) && Number.isFinite(parsed.tps1m)) {
+        break;
+      }
+    }
     const entry = {
       ...parsed,
       updatedAt: new Date().toISOString(),

@@ -3,29 +3,32 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MC Panel — Purpur 26.3</title>
-  <link rel="stylesheet" href="/styles.css?v=7" />
+  <title>MC Panel — HTTYD · NeoForge 1.21.1</title>
+  <link rel="stylesheet" href="/styles.css?v=8" />
 </head>
 <body>
   <div id="login-view" class="login-wrapper">
-    <div class="login-card">
-      <div class="brand-row">
-        <span class="brand-dot"></span>
-        <h1>MC Panel</h1>
+    <div class="login-layout">
+      <div class="login-card">
+        <div class="brand-row">
+          <span class="brand-dot"></span>
+          <h1>HTTYD · NeoForge 1.21.1</h1>
+        </div>
+        <p class="muted small" style="margin: 6px 0 14px;">CT 712 • <span class="badge badge-role">Minecraft 1.21.1 · NeoForge 21.1.268</span></p>
+        <form id="login-form">
+          <label>
+            <span>Username</span>
+            <input id="login-user" name="username" type="text" autocomplete="username" required />
+          </label>
+          <label>
+            <span>Password</span>
+            <input id="login-pass" name="password" type="password" autocomplete="current-password" required />
+          </label>
+          <div id="login-error" class="error-text hidden"></div>
+          <button type="submit" class="btn btn-primary full-width">Sign In</button>
+        </form>
       </div>
-      <p class="muted">CT 712 • Purpur 26.3 Control Plane</p>
-      <form id="login-form">
-        <label>
-          <span>Username</span>
-          <input id="login-user" name="username" type="text" autocomplete="username" required />
-        </label>
-        <label>
-          <span>Password</span>
-          <input id="login-pass" name="password" type="password" autocomplete="current-password" required />
-        </label>
-        <div id="login-error" class="error-text hidden"></div>
-        <button type="submit" class="btn btn-primary full-width">Sign In</button>
-      </form>
+      <div id="login-modpack-slot" class="modpack-slot"></div>
     </div>
   </div>
 
@@ -38,7 +41,7 @@
           <span id="status-badge" class="badge badge-offline">Offline</span>
           <span id="user-badge" class="badge badge-role">member</span>
         </div>
-        <span class="muted small">Purpur 26.3 • Auto-Stop 10m • <span id="whitelist-status-text">Whitelist Off</span></span>
+        <span class="muted small">HTTYD · NeoForge 1.21.1 • Minecraft 1.21.1 · NeoForge 21.1.268 • Auto-Stop 10m • <span id="whitelist-status-text">Whitelist Off</span></span>
       </div>
       <div class="topbar-actions">
         <button id="btn-start" class="btn btn-success hidden">Start</button>
@@ -72,6 +75,7 @@
       <button class="tab hidden" data-tab="backups" data-perm="backup_manage">Backups</button>
       <button class="tab hidden" data-tab="files" data-perm="files_manage,backup_manage">Files &amp; World</button>
       <button class="tab hidden" data-tab="users" data-admin="true">Users &amp; Access</button>
+      <button class="tab" data-tab="modpack">Join &amp; Modpack</button>
       <button class="tab" data-tab="account">Account</button>
     </nav>
 
@@ -84,7 +88,7 @@
           </div>
           <div class="stat-card">
             <span class="stat-label">Memory</span>
-            <strong id="stat-ram" class="stat-value">0 MB / 5.5 GiB</strong>
+            <strong id="stat-ram" class="stat-value">0 MB / 6.5 GiB</strong>
           </div>
           <div class="stat-card">
             <span class="stat-label">Players Online</span>
@@ -109,7 +113,7 @@
             <div class="card-header">
               <h2>Alamat Koneksi Server</h2>
             </div>
-            <p class="muted small">Alamat Minecraft Java 26.3:</p>
+            <p class="muted small">Alamat Minecraft 1.21.1 · NeoForge 21.1.268 (Voice Chat UDP 24454):</p>
             <div class="address-group">
               <div>
                 <span class="address-label">Publik (Luar Kampus — Singapore Relay)</span>
@@ -321,7 +325,7 @@
           </div>
           <div class="quick-actions fm-shortcuts">
             <span class="muted small">Pintasan:</span>
-            <button type="button" class="btn btn-sm btn-ghost" data-fm-go="plugins">plugins</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-fm-go="mods">mods</button>
             <button type="button" class="btn btn-sm btn-ghost" data-fm-go="world">world</button>
             <button type="button" class="btn btn-sm btn-ghost" data-fm-go="world/datapacks">datapacks</button>
             <button type="button" class="btn btn-sm btn-ghost" data-fm-go="config">config</button>
@@ -417,21 +421,21 @@
         <div class="card" style="margin-bottom: 14px;">
           <div class="card-header">
             <div>
-              <h2>Plugin Manager (<code>/mc-data/plugins/</code>)</h2>
-              <p class="muted small">Hanya menerima file <code>.jar</code>. Perubahan plugin memerlukan <strong>Restart</strong> <code>mc-server</code>.</p>
+              <h2>Mods Manager (<code>/mc-data/mods/</code>)</h2>
+              <p class="muted small">Hanya menerima file <code>.jar</code>. Perubahan mod memerlukan <strong>Restart</strong> <code>mc-server</code>.</p>
             </div>
-            <button type="button" id="btn-refresh-plugins" class="btn btn-sm btn-ghost">Refresh</button>
+            <button type="button" id="btn-refresh-mods" class="btn btn-sm btn-ghost">Refresh</button>
           </div>
           <div class="inline-form">
-            <input id="plugin-upload-file" type="file" accept=".jar" />
-            <button type="button" id="btn-upload-plugin" class="btn btn-primary btn-sm">Upload Plugin .jar</button>
+            <input id="mod-upload-file" type="file" accept=".jar" />
+            <button type="button" id="btn-upload-mod" class="btn btn-primary btn-sm">Upload Mod .jar</button>
           </div>
-          <div id="plugins-list" class="stack-list"></div>
+          <div id="mods-list" class="stack-list"></div>
         </div>
 
         <div class="card">
           <h2 class="card-title">Edit Cepat Config Server</h2>
-          <p class="muted small">File Purpur, Paper, Spigot dan Bukkit. Penulisan dicek dulu sebelum disimpan.</p>
+          <p class="muted small">File config server NeoForge 1.21.1 (Voice Chat, NeoForge, Supplementaries, Waystones, Better Combat, Spark). Penulisan dicek dulu sebelum disimpan.</p>
           <div id="quick-configs" class="quick-actions"></div>
         </div>
         </div>
@@ -479,6 +483,10 @@
           </div>
           <div id="users-list" class="stack-list"></div>
         </div>
+      </section>
+
+      <section id="tab-modpack" class="tab-panel hidden">
+        <div id="tab-modpack-slot"></div>
       </section>
 
       <section id="tab-account" class="tab-panel hidden">
@@ -551,8 +559,8 @@
   </dialog>
 
   <script src="/vendor/editor.js?v=1" defer></script>
-  <script src="/app.js?v=7" defer></script>
-  <script src="/files.js?v=7" defer></script>
-  <script src="/settings.js?v=7" defer></script>
+  <script src="/app.js?v=8" defer></script>
+  <script src="/files.js?v=8" defer></script>
+  <script src="/settings.js?v=8" defer></script>
 </body>
 </html>

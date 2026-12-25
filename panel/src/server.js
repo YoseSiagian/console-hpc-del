@@ -1,5 +1,7 @@
 "use strict";
 
+const fsSync = require("fs");
+const fs = require("fs/promises");
 const http = require("http");
 const path = require("path");
 const express = require("express");
@@ -20,10 +22,51 @@ const { GROUPS, PROPERTIES, GAMERULES } = require("./settingsCatalog");
 
 const PANEL_USERNAME_RE = /^[A-Za-z0-9_.-]{3,32}$/;
 const VALID_GAMEMODES = new Set(["survival", "creative", "adventure", "spectator"]);
+const MODPACK_VERSION = "Minecraft 1.21.1 · NeoForge 21.1.268";
+const MODPACK_VOICE_PORT = 24454;
+
+const ALLOWED_MODPACK_FILES = new Set([
+  "HTTYD-Core-Required.zip",
+  "HTTYD-Visuals-QoL-Optional.zip",
+  "HTTYD-Voxy-Addon-Optional.zip",
+]);
+
+const DEFAULT_MODPACK_PACKS = [
+  {
+    id: "core",
+    filename: "HTTYD-Core-Required.zip",
+    name: "HTTYD Core Pack",
+    badge: "Required",
+    required: true,
+    description: "Core NeoForge 1.21.1 mods required to join the server (dragons, worldgen, combat, voice chat, optimizations).",
+    modCount: null,
+    sha256: null,
+  },
+  {
+    id: "visuals",
+    filename: "HTTYD-Visuals-QoL-Optional.zip",
+    name: "Visuals, QoL & Music",
+    badge: "Optional",
+    required: false,
+    description: "Optional client-side visuals, ambient sounds, music, minimap, and quality-of-life extras.",
+    modCount: null,
+    sha256: null,
+  },
+  {
+    id: "voxy",
+    filename: "HTTYD-Voxy-Addon-Optional.zip",
+    name: "Voxy Distant Terrain",
+    badge: "Optional — GPU",
+    required: false,
+    description: "Optional ultra-long LOD terrain addon. Recommended only for dedicated GPUs.",
+    modCount: null,
+    sha256: null,
+  },
+];
 
 function findGameruleSpec(name) {
   const key = String(name || "").trim().toLowerCase().replace(/^minecraft:/, "");
-  return GAMERULES.find((r) => r.key === key) || null;
+  return GAMERULES.find((r) => r.key.toLowerCase() === key) || null;
 }
 
 // Returns null when the server did not answer with a value of the expected kind.
@@ -44,6 +87,7 @@ function createApp(deps = {}) {
   const mcDataDir = deps.mcDataDir || process.env.MC_DATA_DIR || "/mc-data";
   const panelDataDir = deps.panelDataDir || process.env.PANEL_DATA_DIR || "/panel-data";
   const backupsDir = deps.backupsDir || process.env.BACKUPS_DIR || "/backups";
+  const downloadsDir = deps.downloadsDir || process.env.DOWNLOADS_DIR || "/downloads";
 
   const db = deps.db || createPanelDb(panelDataDir);
   if (!deps.skipSeed) {
@@ -113,7 +157,7 @@ function createApp(deps = {}) {
     dockerService,
     backupService,
     onChange: (rel) => {
-      if (/^(plugins|config)\/|^[^/]+\.(yml|jar|properties)$/.test(rel)) markRestartNeeded();
+      if (/^(mods|plugins|config)\/|^[^/]+\.(yml|toml|jar|properties)$/.test(rel)) markRestartNeeded();
     },
   });
 
@@ -154,6 +198,132 @@ function createApp(deps = {}) {
 
   app.get("/api/health", (req, res) => {
     res.json({ ok: true });
+  });
+
+  // Public modpack metadata & downloads (no auth required, no secrets exposed)
+  app.get(
+    "/api/modpack",
+    asyncRoute(async (req, res) => {
+      const publicAddress = process.env.MC_PUBLIC_ADDRESS || "mc.ifs21009.fun";
+      const lanAddress = process.env.MC_LAN_ADDRESS || "172.22.44.36:25565";
+      const manifestMap = new Map();
+
+      let version = MODPACK_VERSION;
+      let voicePort = MODPACK_VOICE_PORT;
+      try {
+        const manifestPath = path.join(downloadsDir, "modpack-manifest.json");
+        const raw = await fs.readFile(manifestPath, "utf8");
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.version === "string" && parsed.version.trim()) {
+          version = parsed.version.trim().slice(0, 80);
+        }
+        if (Number.isInteger(Number(parsed?.voicePort)) && Number(parsed.voicePort) > 0) {
+          voicePort = Number(parsed.voicePort);
+        }
+        const entries = Array.isArray(parsed?.packs) ? parsed.packs : [];
+        for (const entry of entries) {
+          if (entry && typeof entry.filename === "string" && ALLOWED_MODPACK_FILES.has(entry.filename)) {
+            manifestMap.set(entry.filename, entry);
+          }
+        }
+      } catch {
+        // Manifest optional; fall back to defaults and live file stats
+      }
+
+      const baseDir = path.resolve(downloadsDir);
+      const packs = [];
+      for (const fallback of DEFAULT_MODPACK_PACKS) {
+        const meta = manifestMap.get(fallback.filename) || {};
+        const filePath = path.resolve(baseDir, fallback.filename);
+        let available = false;
+        let sizeBytes = 0;
+        if (filePath.startsWith(baseDir + path.sep)) {
+          try {
+            const st = await fs.lstat(filePath);
+            if (!st.isSymbolicLink() && st.isFile()) {
+              available = true;
+              sizeBytes = st.size;
+            }
+          } catch {
+            available = false;
+          }
+        }
+
+        const modCountRaw = meta.modCount ?? meta.modsCount ?? meta.count;
+        const modCount = Number.isInteger(Number(modCountRaw)) && Number(modCountRaw) >= 0
+          ? Number(modCountRaw)
+          : fallback.modCount;
+        const sha256 = typeof meta.sha256 === "string" && /^[0-9a-f]{64}$/i.test(meta.sha256.trim())
+          ? meta.sha256.trim().toLowerCase()
+          : fallback.sha256;
+
+        packs.push({
+          id: typeof meta.id === "string" && meta.id.trim() ? meta.id.trim().slice(0, 32) : fallback.id,
+          filename: fallback.filename,
+          name: typeof meta.name === "string" && meta.name.trim() ? meta.name.trim().slice(0, 80) : fallback.name,
+          badge: typeof meta.badge === "string" && meta.badge.trim() ? meta.badge.trim().slice(0, 40) : fallback.badge,
+          required: typeof meta.required === "boolean" ? meta.required : fallback.required,
+          description:
+            typeof meta.description === "string" && meta.description.trim()
+              ? meta.description.trim().slice(0, 240)
+              : fallback.description,
+          modCount,
+          sha256,
+          available,
+          sizeBytes,
+          url: `/downloads/${fallback.filename}`,
+        });
+      }
+
+      res.setHeader("Cache-Control", "no-cache");
+      res.json({
+        version,
+        serverAddress: publicAddress,
+        lanAddress,
+        voicePort,
+        packs,
+      });
+    })
+  );
+
+  app.get("/downloads/:filename", (req, res) => {
+    const filename = req.params.filename;
+    if (!ALLOWED_MODPACK_FILES.has(filename)) {
+      return res.status(404).json({ error: "File not found" });
+    }
+    const baseDir = path.resolve(downloadsDir);
+    const filePath = path.resolve(baseDir, filename);
+    if (!filePath.startsWith(baseDir + path.sep)) {
+      return res.status(404).json({ error: "File not found" });
+    }
+
+    let st;
+    try {
+      st = fsSync.lstatSync(filePath);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        return res.status(404).json({ error: "File not found" });
+      }
+    } catch {
+      return res.status(404).json({ error: "File not found" });
+    }
+
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("Content-Length", String(st.size));
+    res.setHeader("Cache-Control", "public, max-age=300");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+
+    if (req.method === "HEAD") {
+      return res.end();
+    }
+
+    const stream = fsSync.createReadStream(filePath);
+    stream.on("error", () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.destroy();
+    });
+    res.on("close", () => stream.destroy());
+    return stream.pipe(res);
   });
 
   app.post("/api/auth/login", auth.handleLogin);
@@ -607,7 +777,7 @@ function createApp(deps = {}) {
       const values = {};
       for (const spec of GAMERULES) {
         values[spec.key] = parseGameruleResponse(
-          await rconService.sendCommand(`gamerule minecraft:${spec.key}`),
+          await rconService.sendCommand(`gamerule ${spec.key}`),
           spec
         );
       }
@@ -652,7 +822,7 @@ function createApp(deps = {}) {
       if (summary.state !== "Running") {
         return res.status(409).json({ error: "Start the server to change game rules." });
       }
-      const output = await rconService.sendCommand(`gamerule minecraft:${spec.key} ${value}`);
+      const output = await rconService.sendCommand(`gamerule ${spec.key} ${value}`);
       const saved = parseGameruleResponse(output, spec);
       if (saved === null) {
         return res.status(502).json({ error: `The server refused this change: ${output || "no answer"}` });
@@ -804,11 +974,48 @@ function createApp(deps = {}) {
   );
 
   app.get(
+    "/api/mods",
+    auth.requireAuth,
+    auth.requirePermission("backup_manage"),
+    asyncRoute(async (req, res) => {
+      const mods = await worldFilesService.listMods();
+      res.json({ mods });
+    })
+  );
+
+  app.post(
+    "/api/mods/upload",
+    auth.requireAuth,
+    auth.requirePermission("backup_manage"),
+    asyncRoute(async (req, res) => {
+      const filename = req.query.filename || req.headers["x-filename"];
+      const result = await worldFilesService.uploadMod({
+        filename,
+        stream: req,
+      });
+      markRestartNeeded();
+      res.json({ ok: true, ...result });
+    })
+  );
+
+  app.delete(
+    "/api/mods/:filename",
+    auth.requireAuth,
+    auth.requirePermission("backup_manage"),
+    asyncRoute(async (req, res) => {
+      const result = await worldFilesService.deleteMod(req.params.filename);
+      markRestartNeeded();
+      res.json({ ok: true, ...result });
+    })
+  );
+
+  // Legacy aliases kept for backward compatibility
+  app.get(
     "/api/plugins",
     auth.requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const plugins = await worldFilesService.listPlugins();
+      const plugins = await worldFilesService.listMods();
       res.json({ plugins });
     })
   );
@@ -819,7 +1026,7 @@ function createApp(deps = {}) {
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
       const filename = req.query.filename || req.headers["x-filename"];
-      const result = await worldFilesService.uploadPlugin({
+      const result = await worldFilesService.uploadMod({
         filename,
         stream: req,
       });
@@ -833,7 +1040,7 @@ function createApp(deps = {}) {
     auth.requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const result = await worldFilesService.deletePlugin(req.params.filename);
+      const result = await worldFilesService.deleteMod(req.params.filename);
       markRestartNeeded();
       res.json({ ok: true, ...result });
     })
