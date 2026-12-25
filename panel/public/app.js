@@ -40,6 +40,8 @@ const JOB_LABELS = {
 };
 
 let currentUser = null;
+// The server being managed, as listed by /api/servers; null on the home pages.
+let currentServer = null;
 let statusTimer = null;
 let consoleWs = null;
 let toastTimer = null;
@@ -48,10 +50,11 @@ let lastPlayers = [];
 let lastOpsSet = new Set();
 let activeUploadController = null;
 
+// Permissions are per server: what the account may do on the open server.
 function hasPerm(perm) {
   if (!currentUser) return false;
   if (currentUser.role === "admin") return true;
-  return Array.isArray(currentUser.permissions) && currentUser.permissions.includes(perm);
+  return Boolean(currentServer?.permissions?.includes(perm));
 }
 
 function hasAnyPerm(perms) {
@@ -147,12 +150,16 @@ function formatWibDate(iso) {
 
 async function api(url, options = {}) {
   const isRawBody = options.rawBody === true;
+  // `global` requests are not about the open server, such as the server list itself.
+  const isGlobal = options.global === true;
   const fetchOpts = { ...options };
   delete fetchOpts.rawBody;
+  delete fetchOpts.global;
 
+  const serverHeader = currentServer && !isGlobal ? { "X-Server": currentServer.id } : {};
   const headers = isRawBody
-    ? { ...(fetchOpts.headers || {}) }
-    : { "Content-Type": "application/json", ...(fetchOpts.headers || {}) };
+    ? { ...serverHeader, ...(fetchOpts.headers || {}) }
+    : { "Content-Type": "application/json", ...serverHeader, ...(fetchOpts.headers || {}) };
 
   const res = await fetch(url, {
     credentials: "same-origin",
@@ -233,7 +240,8 @@ async function resumeRunningJob() {
   if (!hasPerm("backup_manage")) return;
   try {
     const { job } = await api("/api/jobs/current");
-    if (!job) return;
+    // Jobs run one at a time across the panel; only follow the ones of this server.
+    if (!job || (job.serverId && job.serverId !== currentServer?.id)) return;
     await followJob(job);
     showToast(`${JOB_LABELS[job.type] || "Proses"} selesai`);
     refreshStatus();
@@ -265,7 +273,9 @@ function connectConsoleWs() {
     return;
   }
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  consoleWs = new WebSocket(`${proto}//${location.host}/ws/console`);
+  const serverId = currentServer.id;
+  consoleWs = new WebSocket(`${proto}//${location.host}/ws/console?server=${encodeURIComponent(serverId)}`);
+  consoleWs.serverId = serverId;
   consoleWs.onmessage = (ev) => {
     try {
       const msg = JSON.parse(ev.data);
@@ -278,25 +288,27 @@ function connectConsoleWs() {
       // ignore malformed ws message
     }
   };
+  const socket = consoleWs;
   consoleWs.onclose = async (ev) => {
-    consoleWs = null;
+    if (consoleWs === socket) consoleWs = null;
+    // A socket of a server the user has since left is not reopened.
+    if (!currentServer || currentServer.id !== serverId) return;
     if (ev.code === 4401 && currentUser) {
-      // The password or access changed. Keep the current tab unless the permissions differ.
+      // The password or access changed: reload what this account may do here.
       try {
         const { user } = await api("/api/auth/me");
-        if (String(user.permissions) === String(currentUser?.permissions)) connectConsoleWs();
-        else showAppView(user);
+        currentUser = user;
+        await refreshServerList();
+        const fresh = serverList.find((s) => s.id === serverId);
+        if (fresh && String(fresh.permissions) === String(currentServer.permissions)) connectConsoleWs();
+        else openRoute();
       } catch {
         showLoginView();
       }
       return;
     }
-    if (
-      currentUser &&
-      hasPerm("console_view") &&
-      !$("#app-view").classList.contains("hidden")
-    ) {
-      setTimeout(connectConsoleWs, 3000);
+    if (currentUser && hasPerm("console_view")) {
+      setTimeout(() => currentServer?.id === serverId && connectConsoleWs(), 3000);
     }
   };
 }
@@ -502,7 +514,6 @@ function renderModpackCard(container, data) {
 
 function renderAllModpackSlots(data) {
   lastModpackData = data || DEFAULT_MODPACK_DATA;
-  renderModpackCard($("#login-modpack-slot"), lastModpackData);
   renderModpackCard($("#tab-modpack-slot"), lastModpackData);
 }
 
@@ -804,8 +815,13 @@ function renderStatus(data) {
   $("#stat-players").textContent = `${players?.online || 0} / ${maxPlayers}`;
   renderTpsDisplay(tps, server.state);
   $("#stat-uptime").textContent = `${formatDuration(server.uptimeSeconds)} • ${formatBytes(worldSizeBytes)}`;
-  $("#server-address-public").textContent = data.addresses?.public || serverAddress || "mc.ifs21009.fun";
-  $("#server-address-lan").textContent = data.addresses?.lan || "172.22.44.36:25565";
+  // Each server has its own addresses; a missing one is hidden rather than guessed.
+  const publicAddress = data.addresses?.public || serverAddress || "";
+  const lanAddress = data.addresses?.lan || "";
+  $("#server-address-public").textContent = publicAddress || "-";
+  $("#server-address-lan").textContent = lanAddress || "-";
+  $("#address-public-row").classList.toggle("hidden", !publicAddress);
+  $("#address-lan-row").classList.toggle("hidden", !lanAddress);
 
   renderOnlinePlayersInteractive(
     $("#dashboard-online-list"),
@@ -1133,6 +1149,11 @@ async function refreshUsers() {
   if (currentUser?.role !== "admin") return;
   try {
     const data = await api("/api/users");
+    const servers = data.servers || [];
+    const serverName = (id) => servers.find((s) => s.id === id)?.name || id;
+    const pick = $("#new-user-server");
+    const picked = pick.value;
+    pick.replaceChildren(...servers.map((s) => h("option", { value: s.id, selected: s.id === picked }, s.name)));
     const listEl = $("#users-list");
     listEl.innerHTML = "";
     for (const u of data.users || []) {
@@ -1158,11 +1179,11 @@ async function refreshUsers() {
 
       const chipRow = document.createElement("div");
       chipRow.className = "chip-row";
-      for (const p of u.permissions || []) {
-        const chip = document.createElement("span");
-        chip.className = "chip";
-        chip.textContent = p;
-        chipRow.appendChild(chip);
+      const access = u.role === "admin" ? [["Semua server", "akses penuh"]] : Object.entries(u.servers || {})
+        .map(([id, perms]) => [serverName(id), `${perms.length} izin`]);
+      if (!access.length) access.push(["Belum ada server", ""]);
+      for (const [name, detail] of access) {
+        chipRow.appendChild(h("span", { className: "chip", title: detail }, detail ? `${name}: ${detail}` : name));
       }
       meta.appendChild(chipRow);
 
@@ -1182,9 +1203,23 @@ async function refreshUsers() {
           const editor = document.createElement("div");
           editor.className = "inline-perm-editor";
           editor.style.width = "100%";
+          // Pick a server, then choose whether and how this user may use it.
+          const select = h("select", { ariaLabel: "Server" },
+            ...servers.map((s) => h("option", { value: s.id }, s.name)));
+          const allowed = h("input", { type: "checkbox" });
           const box = document.createElement("div");
           box.className = "perm-box";
-          renderPermissionCheckboxes(box, u.permissions);
+          const showServer = () => {
+            const perms = u.servers?.[select.value];
+            allowed.checked = Boolean(perms);
+            renderPermissionCheckboxes(box, perms || PRESETS.friend);
+            box.classList.toggle("hidden", !allowed.checked);
+          };
+          select.addEventListener("change", showServer);
+          allowed.addEventListener("change", () => box.classList.toggle("hidden", !allowed.checked));
+          showServer();
+          editor.appendChild(h("div", { className: "quick-actions" }, select,
+            h("label", { className: "checkbox-row" }, allowed, h("span", {}, "Boleh membuka server ini"))));
           const saveBtn = document.createElement("button");
           saveBtn.className = "btn btn-sm btn-primary";
           saveBtn.style.marginTop = "8px";
@@ -1193,7 +1228,7 @@ async function refreshUsers() {
             try {
               await api(`/api/users/${encodeURIComponent(u.id)}`, {
                 method: "PUT",
-                body: JSON.stringify({ permissions: readCheckedPermissions(box) }),
+                body: JSON.stringify({ servers: { [select.value]: allowed.checked ? readCheckedPermissions(box) : null } }),
               });
               showToast(`Izin ${u.username} diperbarui`);
               refreshUsers();
@@ -1271,11 +1306,12 @@ async function refreshUsers() {
   }
 }
 
+// Shows what the account may do on the open server.
 function applyRbacVisibility() {
   $("#user-badge").textContent = `${currentUser.username} (${currentUser.role})`;
-  $("#account-username").textContent = currentUser.username;
-  $("#account-role").textContent = currentUser.role;
-  $("#account-perms").textContent = (currentUser.permissions || []).join(", ");
+  $("#server-name").textContent = currentServer.name;
+  $("#server-version").textContent = currentServer.versionLabel || "Minecraft";
+  document.title = `${currentServer.name} · Game Panel`;
 
   $("#btn-start").classList.toggle("hidden", !hasPerm("power_start"));
   $("#btn-stop").classList.toggle("hidden", !hasPerm("power_stop"));
@@ -1292,10 +1328,9 @@ function applyRbacVisibility() {
   let firstVisibleTab = null;
   $$("#nav-tabs .tab").forEach((tab) => {
     const reqPerm = tab.dataset.perm;
-    const reqAdmin = tab.dataset.admin === "true";
     let visible = true;
-    if (reqAdmin) {
-      visible = currentUser.role === "admin";
+    if (tab.dataset.modpack === "true") {
+      visible = currentServer.showModpack;
     } else if (reqPerm) {
       const perms = reqPerm.split(",").map((s) => s.trim()).filter(Boolean);
       visible = hasAnyPerm(perms);
@@ -1307,30 +1342,36 @@ function applyRbacVisibility() {
     }
   });
 
-  defaultTab = firstVisibleTab || "account";
-  openRoute();
+  defaultTab = firstVisibleTab;
 }
 
-// The address bar remembers the open tab and folder, so refresh and Back work.
-let defaultTab = "account";
+// The address bar remembers the page, server, tab and folder, so refresh and Back work:
+// #servers, #users, #account, or #s/<server>/<tab>/<folder...>.
+let defaultTab = null;
 
 function setRoute(tab, path = "") {
-  const hash = `#${[tab, ...path.split("/").filter(Boolean).map(encodeURIComponent)].join("/")}`;
+  const parts = currentServer ? ["s", currentServer.id, tab, ...path.split("/").filter(Boolean)] : [tab];
+  const hash = `#${parts.map(encodeURIComponent).join("/")}`;
   if (location.hash !== hash) history.pushState(null, "", hash);
 }
 
 function openRoute() {
   let parts = [];
   try {
-    parts = location.hash.slice(1).split("/").map(decodeURIComponent);
+    parts = location.hash.slice(1).split("/").filter(Boolean).map(decodeURIComponent);
   } catch {
-    // A damaged address opens the default tab
+    // A damaged address opens the server list
   }
-  const tab = $$("#nav-tabs .tab").find((t) => t.dataset.tab === parts[0] && !t.classList.contains("hidden"));
-  activateTab(tab ? parts[0] : defaultTab, parts.slice(1).join("/"));
+  if (parts[0] === "s" && parts[1]) return enterServer(parts[1], parts[2], parts.slice(3).join("/"), { push: false });
+  return showHome(parts[0], { push: false });
 }
 
 window.addEventListener("popstate", () => currentUser && openRoute());
+
+function openServerTab(tabName, filesPath) {
+  const tab = $$("#nav-tabs .tab").find((t) => t.dataset.tab === tabName && !t.classList.contains("hidden"));
+  activateTab(tab ? tabName : defaultTab, tab ? filesPath : undefined);
+}
 
 function activateTab(tabName, filesPath) {
   $$("#nav-tabs .tab").forEach((t) => {
@@ -1347,37 +1388,60 @@ function activateTab(tabName, filesPath) {
   if (tabName === "config") refreshConfig();
   if (tabName === "backups") refreshBackups();
   if (tabName === "files") refreshFilesTab(filesPath);
-  if (tabName === "users") refreshUsers();
   if (tabName === "modpack") refreshModpack();
 }
 
-function showLoginView() {
-  currentUser = null;
-  $$("dialog[open]").forEach((d) => d.close());
+function stopServerActivity() {
   clearInterval(statusTimer);
   $("#job-banner").classList.add("hidden");
   if (consoleWs) {
     consoleWs.close();
     consoleWs = null;
   }
-  $("#app-view").classList.add("hidden");
-  $("#login-view").classList.remove("hidden");
 }
 
+function showLoginView() {
+  currentUser = null;
+  currentServer = null;
+  // Nothing of the previous account may carry over to the next one.
+  serverList = [];
+  $("#server-grid").replaceChildren();
+  $("#users-list").replaceChildren();
+  $$("dialog[open]").forEach((d) => d.close());
+  stopServerActivity();
+  clearInterval(homeTimer);
+  $("#app-view").classList.add("hidden");
+  $("#home-view").classList.add("hidden");
+  $("#login-view").classList.remove("hidden");
+  document.title = "Game Panel";
+}
+
+// After login: open the page in the address bar, or the server list.
 function showAppView(user) {
   currentUser = user;
+  serverList = [];
   $("#login-view").classList.add("hidden");
-  $("#app-view").classList.remove("hidden");
-  $("#console-output").textContent = "";
-
-  applyRbacVisibility();
   renderPermissionCheckboxes($("#new-user-perms"), PRESETS.friend);
+  openRoute();
+}
 
-  refreshStatus();
-  connectConsoleWs();
-  resumeRunningJob();
-  clearInterval(statusTimer);
-  statusTimer = setInterval(refreshStatus, 4000);
+// Clears what belongs to the previous server before another one opens.
+function resetServerUi() {
+  stopServerActivity();
+  $("#console-output").textContent = "";
+  $("#restart-banner").classList.add("hidden");
+  $("#ta-lock-banner").classList.add("hidden");
+  for (const id of ["#dashboard-online-list", "#online-list"]) {
+    $(id).replaceChildren();
+    delete $(id).dataset.signature;
+  }
+  lastServerState = "Offline";
+  lastPlayers = [];
+  lastOpsSet = new Set();
+  Object.assign(fm, { path: "", entries: [], clipboard: null, view: "folder" });
+  fm.selected.clear();
+  cfg.items = [];
+  cfg.pending.clear();
 }
 
 $("#login-form").addEventListener("submit", async (e) => {
@@ -1774,9 +1838,10 @@ $("#create-user-form").addEventListener("submit", async (e) => {
     const password = $("#new-user-pass").value;
     const role = $("#new-user-role").value;
     const permissions = readCheckedPermissions($("#new-user-perms"));
+    const serverId = $("#new-user-server").value;
     await api("/api/users", {
       method: "POST",
-      body: JSON.stringify({ username, password, role, permissions }),
+      body: JSON.stringify({ username, password, role, permissions, servers: serverId ? { [serverId]: permissions } : {} }),
     });
     $("#new-user-name").value = "";
     $("#new-user-pass").value = "";
@@ -1825,8 +1890,6 @@ $$("#nav-tabs .tab").forEach((tab) => {
 
 // Runs after files.js and settings.js are loaded.
 document.addEventListener("DOMContentLoaded", async () => {
-  renderAllModpackSlots(DEFAULT_MODPACK_DATA);
-  refreshModpack();
   try {
     const res = await api("/api/auth/me");
     showAppView(res.user);

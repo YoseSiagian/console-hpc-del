@@ -42,7 +42,7 @@ function calcMemUsage(stats) {
   return { usedBytes: used, limitBytes: limit };
 }
 
-function createDockerService(docker) {
+function createDockerService(docker, { container: containerName = MC_CONTAINER } = {}) {
   let cachedStats = null;
   let cachedStatsAt = 0;
 
@@ -71,8 +71,16 @@ function createDockerService(docker) {
     }
   }
 
+  // Quick check without resource statistics, for lists of servers.
+  async function getServerState() {
+    const info = await docker.getContainer(containerName).inspect();
+    const running = Boolean(info?.State?.Running);
+    const state = !running ? "Offline" : info?.State?.Health?.Status === "starting" ? "Starting" : "Running";
+    return { state, startedAt: running ? info?.State?.StartedAt || null : null };
+  }
+
   async function getServerSummary() {
-    const container = docker.getContainer(MC_CONTAINER);
+    const container = docker.getContainer(containerName);
     const info = await container.inspect();
     const running = Boolean(info?.State?.Running);
     const healthStatus = info?.State?.Health?.Status || null;
@@ -116,7 +124,7 @@ function createDockerService(docker) {
     }
 
     return {
-      container: MC_CONTAINER,
+      container: containerName,
       state,
       healthStatus,
       startedAt,
@@ -135,7 +143,7 @@ function createDockerService(docker) {
       throw err;
     }
 
-    const container = docker.getContainer(MC_CONTAINER);
+    const container = docker.getContainer(containerName);
     const info = await container.inspect();
     if (info?.State?.Running) {
       return { alreadyRunning: true };
@@ -146,7 +154,7 @@ function createDockerService(docker) {
   }
 
   async function stopServer(rconSendFn) {
-    const container = docker.getContainer(MC_CONTAINER);
+    const container = docker.getContainer(containerName);
     const info = await container.inspect();
     if (!info?.State?.Running) {
       return { alreadyStopped: true };
@@ -172,7 +180,7 @@ function createDockerService(docker) {
       throw err;
     }
     await stopServer(rconSendFn);
-    const container = docker.getContainer(MC_CONTAINER);
+    const container = docker.getContainer(containerName);
     await container.start();
     cachedStats = null;
     return { restarted: true };
@@ -180,7 +188,7 @@ function createDockerService(docker) {
 
   async function createLogStream() {
     const emitter = new EventEmitter();
-    const container = docker.getContainer(MC_CONTAINER);
+    const container = docker.getContainer(containerName);
     const info = await container.inspect();
     const isTty = Boolean(info?.Config?.Tty);
 
@@ -248,6 +256,7 @@ function createDockerService(docker) {
 
   return {
     getTaLockStatus,
+    getServerState,
     getServerSummary,
     startServer,
     stopServer,

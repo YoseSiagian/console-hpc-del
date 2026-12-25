@@ -116,7 +116,10 @@ function createRconService({
   idleTimeoutMs = 4 * 60 * 1000,
   connectFn,
 }) {
-  const connect = connectFn || ((opts) => Rcon.connect(opts));
+  // `password` may be a function, so the password can be read when it is needed.
+  const rawConnect = connectFn || ((opts) => Rcon.connect(opts));
+  const connect = async (opts) =>
+    rawConnect({ ...opts, password: typeof opts.password === "function" ? await opts.password() : opts.password });
 
   let client = null;
   let connectingPromise = null;

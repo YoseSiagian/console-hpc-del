@@ -16,11 +16,12 @@ function createJobService() {
     return jobs.get(id) || null;
   }
 
-  function start(type, actor, work) {
+  function start(type, actor, work, serverId = null) {
     const job = {
       id: crypto.randomUUID(),
       type,
       actor,
+      serverId,
       status: "running",
       step: "Memulai",
       startedAt: new Date().toISOString(),

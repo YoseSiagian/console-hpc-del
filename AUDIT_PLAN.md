@@ -22,6 +22,22 @@ Live setup: `ssh ta-vps`, folder `/home/yose/apps/minecraft-server`, container `
 3. Everyone has to log in again once.
 4. Only the 3 newest safety (pre-restore) backups are kept, separately from the normal limit. Older ones are removed at the next backup.
 
+## Multi-server panel and hosting plans (2026-12-25)
+
+**Done locally (v1.3.0, not deployed):** one panel can manage several Minecraft servers. After login, users pick a server they were given, then reach its console and settings. Admins register servers (an existing itzg/minecraft-server container plus its data folder) and share each server with users, with permissions per server. The current server became `main`; earlier users, backups and the backup schedule moved to it automatically. Tests: `panel/test/servers.test.js`.
+
+**To add a second server on the live host:** run it as another container in the compose project, mount its data under `./servers/<id>` into the panel container as `/servers/<id>` (allowed roots: `PANEL_SERVER_ROOTS`, default `/mc-data,/servers`), give it its own published port and frp entry, then add it in the panel. The panel reads its RCON password from the container.
+
+**Pterodactyl (or its successor Pelican): not a fit now.**
+- The host is an unprivileged Proxmox LXC (CT 712). `yose` needs a password for sudo, and Wings must be installed and run as root.
+- Pterodactyl needs PHP, MariaDB, Redis and a queue worker, plus Wings, a second public HTTPS endpoint for the browser console, and a raw TCP port for SFTP. Cloudflare's HTTP tunnel cannot carry SFTP.
+- Migrating would drop this panel's own features: the TA lock, background backups, the settings list, the AuthMe notes and the modpack page.
+- It would still only add game servers on this one 8-core / 16 GB host, which also runs the thesis (TA) stack.
+
+Revisit it if root on a dedicated machine becomes available. Pelican or Pterodactyl with a billing panel such as Paymenter is the usual "buy a game server" stack, with eggs for many games (Minecraft, FiveM for GTA, Rust and others).
+
+**Proxmox VPS hosting: not possible from here.** CT 712 has no `/dev/kvm` and cannot reach the Proxmox API (port 8006 refused at the gateway). Selling VPSs needs Proxmox admin access from campus IT (for example Convoy or VirtFusion on top of Proxmox). Renting out campus HPC resources commercially also needs explicit permission from the university.
+
 ## Bugs
 
 ### Critical: can lose data

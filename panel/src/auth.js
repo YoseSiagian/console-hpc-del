@@ -257,7 +257,9 @@ function createAuth({ db, sessionSecret, isTrustedProxy = createProxyTrust() }) 
       if (!req.user) {
         return res.status(401).json({ error: "Authentication required" });
       }
-      if (req.user.role === "admin" || req.user.permissions.includes(permission)) {
+      // Routes about one server get that server's permissions from the server middleware.
+      const perms = req.serverPermissions || req.user.permissions;
+      if (req.user.role === "admin" || perms.includes(permission)) {
         return next();
       }
       return res.status(403).json({ error: `Missing permission: ${permission}` });
@@ -272,7 +274,7 @@ function createAuth({ db, sessionSecret, isTrustedProxy = createProxyTrust() }) 
       }
       if (
         req.user.role === "admin" ||
-        allowed.some((perm) => req.user.permissions.includes(perm))
+        allowed.some((perm) => (req.serverPermissions || req.user.permissions).includes(perm))
       ) {
         return next();
       }

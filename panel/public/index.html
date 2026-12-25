@@ -3,45 +3,155 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MC Panel — HTTYD · NeoForge 1.21.1</title>
-  <link rel="stylesheet" href="/styles.css?v=8" />
+  <title>Game Panel</title>
+  <link rel="stylesheet" href="/styles.css?v=9" />
 </head>
 <body>
   <div id="login-view" class="login-wrapper">
-    <div class="login-layout">
-      <div class="login-card">
+    <div class="login-card">
+      <div class="brand-row">
+        <span class="brand-dot"></span>
+        <h1>Game Panel</h1>
+      </div>
+      <p class="muted small login-sub">Masuk untuk mengelola server kamu.</p>
+      <form id="login-form">
+        <label>
+          <span>Username</span>
+          <input id="login-user" name="username" type="text" autocomplete="username" required />
+        </label>
+        <label>
+          <span>Password</span>
+          <input id="login-pass" name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <div id="login-error" class="error-text hidden" role="alert"></div>
+        <button type="submit" class="btn btn-primary full-width">Masuk</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="home-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
         <div class="brand-row">
           <span class="brand-dot"></span>
-          <h1>HTTYD · NeoForge 1.21.1</h1>
+          <h1>Game Panel</h1>
+          <span id="home-user-badge" class="badge badge-role"></span>
         </div>
-        <p class="muted small" style="margin: 6px 0 14px;">CT 712 • <span class="badge badge-role">Minecraft 1.21.1 · NeoForge 21.1.268</span></p>
-        <form id="login-form">
-          <label>
-            <span>Username</span>
-            <input id="login-user" name="username" type="text" autocomplete="username" required />
-          </label>
-          <label>
-            <span>Password</span>
-            <input id="login-pass" name="password" type="password" autocomplete="current-password" required />
-          </label>
-          <div id="login-error" class="error-text hidden"></div>
-          <button type="submit" class="btn btn-primary full-width">Sign In</button>
-        </form>
+        <span class="muted small">Pilih server untuk membuka console dan pengaturannya.</span>
       </div>
-      <div id="login-modpack-slot" class="modpack-slot"></div>
-    </div>
+      <div class="topbar-actions">
+        <button id="btn-home-logout" class="btn btn-ghost">Logout</button>
+      </div>
+    </header>
+
+    <nav id="home-tabs" class="tabs">
+      <button class="tab" data-home="servers">Server Saya</button>
+      <button class="tab hidden" data-home="users" data-admin="true">Pengguna</button>
+      <button class="tab" data-home="account">Akun</button>
+    </nav>
+
+    <main>
+      <section id="home-servers" class="home-panel">
+        <div id="server-grid" class="server-grid" aria-live="polite"></div>
+      </section>
+
+      <section id="home-users" class="home-panel hidden">
+        <div class="card" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <h2>Buat Akun Teman / User Baru</h2>
+            <div class="quick-actions">
+              <button type="button" id="preset-friend" class="btn btn-sm btn-ghost">Preset: Teman (On/Off Saja)</button>
+              <button type="button" id="preset-friend-start" class="btn btn-sm btn-ghost">Preset: Teman (Start Saja)</button>
+              <button type="button" id="preset-mod" class="btn btn-sm btn-ghost">Preset: Moderator</button>
+            </div>
+          </div>
+          <form id="create-user-form">
+            <div class="config-grid">
+              <label>
+                <span>Username</span>
+                <input id="new-user-name" type="text" pattern="[A-Za-z0-9_.\-]{3,32}" placeholder="mis. budi" required />
+              </label>
+              <label>
+                <span>Password (min. 8 karakter)</span>
+                <input id="new-user-pass" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
+              </label>
+              <label>
+                <span>Server untuk izin di bawah</span>
+                <select id="new-user-server"></select>
+              </label>
+              <label>
+                <span>Role</span>
+                <select id="new-user-role">
+                  <option value="member">member</option>
+                  <option value="admin">admin</option>
+                </select>
+              </label>
+            </div>
+            <div class="perm-box" id="new-user-perms"></div>
+            <div class="config-actions" style="margin-top: 12px;">
+              <button type="submit" class="btn btn-primary">Buat User</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Daftar User Panel</h2>
+            <button id="btn-refresh-users" class="btn btn-sm btn-ghost">Refresh</button>
+          </div>
+          <div id="users-list" class="stack-list"></div>
+        </div>
+      </section>
+
+      <section id="home-account" class="home-panel hidden">
+        <div class="card" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <h2>Profil Akun</h2>
+          </div>
+          <p class="small">Login sebagai <strong id="account-username">-</strong> (<span id="account-role">-</span>)</p>
+          <p class="muted small">Izin aktif: <span id="account-perms">-</span></p>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Ubah Password</h2>
+              <p class="muted small">Disimpan langsung ke database SQLite terenkripsi hash <code>scrypt</code>.</p>
+            </div>
+          </div>
+          <form id="password-form" class="config-grid">
+            <label>
+              <span>Password Saat Ini</span>
+              <input id="pw-current" name="current_password" type="password" autocomplete="current-password" required />
+            </label>
+            <label>
+              <span>Password Baru (min. 8 karakter)</span>
+              <input id="pw-new" name="new_password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
+            </label>
+            <label>
+              <span>Konfirmasi Password Baru</span>
+              <input id="pw-confirm" name="confirm_password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
+            </label>
+            <div class="config-actions">
+              <button type="submit" class="btn btn-primary">Simpan Password Baru</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </main>
   </div>
 
   <div id="app-view" class="app-shell hidden">
     <header class="topbar">
       <div class="topbar-left">
+        <button type="button" id="btn-servers" class="btn btn-sm btn-ghost back-btn">← Semua server</button>
         <div class="brand-row">
           <span id="status-dot" class="status-dot dot-offline"></span>
-          <h1>mc-server</h1>
+          <h1 id="server-name">Server</h1>
           <span id="status-badge" class="badge badge-offline">Offline</span>
           <span id="user-badge" class="badge badge-role">member</span>
         </div>
-        <span class="muted small">HTTYD · NeoForge 1.21.1 • Minecraft 1.21.1 · NeoForge 21.1.268 • Auto-Stop 10m • <span id="whitelist-status-text">Whitelist Off</span></span>
+        <span class="muted small"><span id="server-version"></span> • <span id="whitelist-status-text">Whitelist Off</span></span>
       </div>
       <div class="topbar-actions">
         <button id="btn-start" class="btn btn-success hidden">Start</button>
@@ -74,9 +184,7 @@
       <button class="tab hidden" data-tab="config" data-perm="config_edit,console_send">Server Config</button>
       <button class="tab hidden" data-tab="backups" data-perm="backup_manage">Backups</button>
       <button class="tab hidden" data-tab="files" data-perm="files_manage,backup_manage">Files &amp; World</button>
-      <button class="tab hidden" data-tab="users" data-admin="true">Users &amp; Access</button>
-      <button class="tab" data-tab="modpack">Join &amp; Modpack</button>
-      <button class="tab" data-tab="account">Account</button>
+      <button class="tab hidden" data-tab="modpack" data-modpack="true">Join &amp; Modpack</button>
     </nav>
 
     <main>
@@ -113,17 +221,17 @@
             <div class="card-header">
               <h2>Alamat Koneksi Server</h2>
             </div>
-            <p class="muted small">Alamat Minecraft 1.21.1 · NeoForge 21.1.268 (Voice Chat UDP 24454):</p>
+            <p class="muted small">Alamat untuk masuk ke server ini:</p>
             <div class="address-group">
-              <div>
-                <span class="address-label">Publik (Luar Kampus — Singapore Relay)</span>
+              <div id="address-public-row">
+                <span class="address-label">Publik</span>
                 <div class="address-box">
                   <code id="server-address-public">mc.ifs21009.fun</code>
                   <button type="button" class="btn btn-sm btn-primary btn-copy" data-copy-target="server-address-public">Copy</button>
                 </div>
               </div>
-              <div>
-                <span class="address-label">LAN Kampus</span>
+              <div id="address-lan-row">
+                <span class="address-label">LAN kampus</span>
                 <div class="address-box">
                   <code id="server-address-lan">172.22.44.36:25565</code>
                   <button type="button" class="btn btn-sm btn-ghost btn-copy" data-copy-target="server-address-lan">Copy</button>
@@ -131,7 +239,7 @@
               </div>
             </div>
             <p class="muted small" style="margin-top: 10px;">
-              Server otomatis mati jika kosong selama 10 menit. Gunakan tombol <strong>Start</strong> di atas untuk menyalakan kembali.
+              Kalau server sedang mati, tekan <strong>Start</strong> di atas untuk menyalakannya.
             </p>
           </div>
 
@@ -441,89 +549,10 @@
         </div>
       </section>
 
-      <section id="tab-users" class="tab-panel hidden">
-        <div class="card" style="margin-bottom: 14px;">
-          <div class="card-header">
-            <h2>Buat Akun Teman / User Baru</h2>
-            <div class="quick-actions">
-              <button type="button" id="preset-friend" class="btn btn-sm btn-ghost">Preset: Teman (On/Off Saja)</button>
-              <button type="button" id="preset-friend-start" class="btn btn-sm btn-ghost">Preset: Teman (Start Saja)</button>
-              <button type="button" id="preset-mod" class="btn btn-sm btn-ghost">Preset: Moderator</button>
-            </div>
-          </div>
-          <form id="create-user-form">
-            <div class="config-grid">
-              <label>
-                <span>Username</span>
-                <input id="new-user-name" type="text" pattern="[A-Za-z0-9_.-]{3,32}" placeholder="mis. budi" required />
-              </label>
-              <label>
-                <span>Password (min. 8 karakter)</span>
-                <input id="new-user-pass" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
-              </label>
-              <label>
-                <span>Role</span>
-                <select id="new-user-role">
-                  <option value="member">member</option>
-                  <option value="admin">admin</option>
-                </select>
-              </label>
-            </div>
-            <div class="perm-box" id="new-user-perms"></div>
-            <div class="config-actions" style="margin-top: 12px;">
-              <button type="submit" class="btn btn-primary">Buat User</button>
-            </div>
-          </form>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h2>Daftar User Panel</h2>
-            <button id="btn-refresh-users" class="btn btn-sm btn-ghost">Refresh</button>
-          </div>
-          <div id="users-list" class="stack-list"></div>
-        </div>
-      </section>
-
       <section id="tab-modpack" class="tab-panel hidden">
         <div id="tab-modpack-slot"></div>
       </section>
 
-      <section id="tab-account" class="tab-panel hidden">
-        <div class="card" style="margin-bottom: 14px;">
-          <div class="card-header">
-            <h2>Profil Akun</h2>
-          </div>
-          <p class="small">Login sebagai <strong id="account-username">-</strong> (<span id="account-role">-</span>)</p>
-          <p class="muted small">Izin aktif: <span id="account-perms">-</span></p>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2>Ubah Password</h2>
-              <p class="muted small">Disimpan langsung ke database SQLite terenkripsi hash <code>scrypt</code>.</p>
-            </div>
-          </div>
-          <form id="password-form" class="config-grid">
-            <label>
-              <span>Password Saat Ini</span>
-              <input id="pw-current" name="current_password" type="password" autocomplete="current-password" required />
-            </label>
-            <label>
-              <span>Password Baru (min. 8 karakter)</span>
-              <input id="pw-new" name="new_password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
-            </label>
-            <label>
-              <span>Konfirmasi Password Baru</span>
-              <input id="pw-confirm" name="confirm_password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
-            </label>
-            <div class="config-actions">
-              <button type="submit" class="btn btn-primary">Simpan Password Baru</button>
-            </div>
-          </form>
-        </div>
-      </section>
     </main>
   </div>
 
@@ -558,9 +587,37 @@
     <div id="editor-body" class="editor-body"></div>
   </dialog>
 
+  <dialog id="server-dialog" class="ask-dialog server-dialog" aria-labelledby="server-dialog-title">
+    <form id="server-form">
+      <h2 id="server-dialog-title">Tambah server</h2>
+      <p class="muted small">Server harus sudah berjalan sebagai container Docker (itzg/minecraft-server), dan folder datanya terpasang di container panel.</p>
+      <div class="config-grid">
+        <label><span>ID (huruf kecil, angka, -)</span><input name="id" pattern="[a-z0-9][a-z0-9\-]{1,30}" required /></label>
+        <label><span>Nama</span><input name="name" maxlength="60" required /></label>
+        <label><span>Versi (yang ditampilkan)</span><input name="versionLabel" maxlength="60" placeholder="Paper 1.21.4" /></label>
+        <label><span>Nama container Docker</span><input name="container" required /></label>
+        <label><span>Folder data di container panel</span><input name="dataDir" placeholder="/servers/survival" required /></label>
+        <label><span>Alamat publik</span><input name="publicAddress" placeholder="play.contoh.com" /></label>
+        <label><span>Alamat LAN</span><input name="lanAddress" placeholder="172.22.44.36:25566" /></label>
+        <label><span>Host status</span><input name="slpHost" placeholder="sama dengan container" /></label>
+        <label><span>Port status</span><input name="slpPort" type="number" min="1" max="65535" placeholder="25565" /></label>
+        <label><span>Host RCON</span><input name="rconHost" placeholder="sama dengan container" /></label>
+        <label><span>Port RCON</span><input name="rconPort" type="number" min="1" max="65535" placeholder="25575" /></label>
+        <label class="checkbox-row"><input name="showModpack" type="checkbox" /> <span>Tampilkan tab Join &amp; Modpack</span></label>
+      </div>
+      <p id="server-form-error" class="error-text hidden" role="alert"></p>
+      <div class="quick-actions ask-actions">
+        <button type="button" id="server-delete" class="btn btn-danger hidden">Hapus dari panel</button>
+        <button type="button" id="server-cancel" class="btn btn-ghost">Batal</button>
+        <button type="submit" class="btn btn-primary">Simpan</button>
+      </div>
+    </form>
+  </dialog>
+
   <script src="/vendor/editor.js?v=1" defer></script>
-  <script src="/app.js?v=8" defer></script>
-  <script src="/files.js?v=8" defer></script>
-  <script src="/settings.js?v=8" defer></script>
+  <script src="/app.js?v=11" defer></script>
+  <script src="/files.js?v=9" defer></script>
+  <script src="/settings.js?v=9" defer></script>
+  <script src="/servers.js?v=10" defer></script>
 </body>
 </html>

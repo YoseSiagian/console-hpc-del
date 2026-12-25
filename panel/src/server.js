@@ -8,16 +8,12 @@ const express = require("express");
 const Docker = require("dockerode");
 const { WebSocketServer } = require("ws");
 
-const { createPanelDb, ALL_PERMISSIONS, PERMISSION_PRESETS } = require("./db");
+const { createPanelDb, DEFAULT_SERVER_ID, ALL_PERMISSIONS, PERMISSION_PRESETS } = require("./db");
 const { createAuth, createProxyTrust, hashPassword } = require("./auth");
-const { createDockerService } = require("./dockerService");
-const { createRconService } = require("./rconService");
-const { createSlpService } = require("./slpService");
-const { createMcDataService } = require("./mcDataService");
-const { createBackupService } = require("./backupService");
+const { MC_CONTAINER } = require("./dockerService");
+const { createServerRegistry } = require("./serverRegistry");
 const { createJobService } = require("./jobService");
-const { createWorldFilesService } = require("./worldFilesService");
-const { MAX_EDIT_BYTES, createFileManagerService } = require("./fileManagerService");
+const { MAX_EDIT_BYTES } = require("./fileManagerService");
 const { GROUPS, PROPERTIES, GAMERULES } = require("./settingsCatalog");
 
 const PANEL_USERNAME_RE = /^[A-Za-z0-9_.-]{3,32}$/;
@@ -103,63 +99,91 @@ function createApp(deps = {}) {
       isTrustedProxy,
     });
 
-  const dockerService =
-    deps.dockerService ||
-    createDockerService(new Docker({ socketPath: process.env.DOCKER_SOCKET || "/var/run/docker.sock" }));
-
-  const rconService =
-    deps.rconService ||
-    createRconService({
-      host: process.env.RCON_HOST || "mc-server",
-      port: Number(process.env.RCON_PORT || 25575),
-      password: process.env.RCON_PASSWORD || "",
-    });
-
-  const slpService =
-    deps.slpService ||
-    createSlpService({
-      host: process.env.MC_SLP_HOST || "172.28.0.3",
-      port: Number(process.env.MC_SLP_PORT || 25565),
-    });
-
-  const mcDataService = deps.mcDataService || createMcDataService(mcDataDir);
-  const backupService =
-    deps.backupService ||
-    createBackupService({
-      db,
-      dockerService,
-      rconService,
-      mcDataDir,
-      backupsDir,
-    });
-
-  const worldFilesService =
-    deps.worldFilesService ||
-    createWorldFilesService({
-      mcDataDir,
-      panelDataDir,
-      dockerService,
-      rconService,
-      mcDataService,
-      backupService,
-    });
-
-  // Remembers edits that a running server only picks up after a restart.
-  let restartNeededSince = 0;
-  const markRestartNeeded = () => {
-    restartNeededSince = Date.now();
-  };
-  const needsRestart = (server) =>
-    server.state !== "Offline" && restartNeededSince > (Date.parse(server.startedAt) || 0);
-
-  const fileManager = createFileManagerService({
-    mcDataDir,
-    dockerService,
-    backupService,
-    onChange: (rel) => {
-      if (/^(mods|plugins|config)\/|^[^/]+\.(yml|toml|jar|properties)$/.test(rel)) markRestartNeeded();
+  const docker = new Docker({ socketPath: process.env.DOCKER_SOCKET || "/var/run/docker.sock" });
+  const registry = createServerRegistry({
+    db,
+    docker,
+    panelDataDir,
+    backupsRoot: backupsDir,
+    allowedRoots: (process.env.PANEL_SERVER_ROOTS || `${mcDataDir},/servers`).split(",").filter(Boolean),
+    // Tests can bring their own services: for "main" directly in deps, for others in deps.serverDeps.
+    depsFor: (id) =>
+      id === DEFAULT_SERVER_ID
+        ? {
+            dockerService: deps.dockerService,
+            rconService: deps.rconService,
+            slpService: deps.slpService,
+            mcDataService: deps.mcDataService,
+            backupService: deps.backupService,
+            worldFilesService: deps.worldFilesService,
+          }
+        : deps.serverDeps?.[id],
+    onChange: (bundle, rel) => {
+      if (/^(mods|plugins|config)\/|^[^/]+\.(yml|toml|jar|properties)$/.test(rel)) bundle.markRestartNeeded();
+    },
+    decorate: (bundle) => {
+      // Live game rules (over RCON). Reading them all takes a few seconds, so keep them briefly.
+      bundle.gameruleCache = null;
+      bundle.readGamerules = async (startedAt, refresh) => {
+        const cache = bundle.gameruleCache;
+        const fresh = cache && cache.startedAt === startedAt && Date.now() - cache.at < GAMERULE_CACHE_MS;
+        if (!fresh || refresh) {
+          const values = {};
+          for (const spec of GAMERULES) {
+            values[spec.key] = parseGameruleResponse(
+              await bundle.rconService.sendCommand(`gamerule ${spec.key}`),
+              spec
+            );
+          }
+          bundle.gameruleCache = { startedAt, at: Date.now(), values };
+        }
+        return bundle.gameruleCache.values;
+      };
     },
   });
+  registry.ensureDefault({
+    name: process.env.MC_SERVER_NAME || "Server Minecraft",
+    game: "minecraft",
+    versionLabel: process.env.MC_VERSION_LABEL || MODPACK_VERSION,
+    container: process.env.MC_CONTAINER || MC_CONTAINER,
+    dataDir: mcDataDir,
+    slpHost: process.env.MC_SLP_HOST || "172.28.0.3",
+    slpPort: Number(process.env.MC_SLP_PORT || 25565),
+    rconHost: process.env.RCON_HOST || "mc-server",
+    rconPort: Number(process.env.RCON_PORT || 25575),
+    publicAddress: process.env.MC_PUBLIC_ADDRESS || "mc.ifs21009.fun",
+    lanAddress: process.env.MC_LAN_ADDRESS || "172.22.44.36:25565",
+    showModpack: process.env.MC_SHOW_MODPACK !== "false",
+  });
+
+  const canOpenServer = (user, id) => user.role === "admin" || Boolean(user.servers?.[id]);
+  const permissionsOn = (user, id) => (user.role === "admin" ? [...ALL_PERMISSIONS] : user.servers?.[id] || []);
+
+  // Picks the server a request is about: the X-Server header, ?server=, or the first one the user may open.
+  function resolveServer(req, res, next) {
+    const requested = String(req.get("x-server") || (typeof req.query.server === "string" ? req.query.server : ""));
+    const id = requested || registry.list().map((s) => s.id).find((sid) => canOpenServer(req.user, sid));
+    if (requested && (!registry.has(id) || !canOpenServer(req.user, id))) {
+      return res.status(404).json({ error: "Server not found or not shared with you" });
+    }
+    if (id && registry.has(id)) {
+      req.srv = registry.get(id);
+      req.serverPermissions = permissionsOn(req.user, id);
+    } else {
+      req.serverPermissions = [];
+      Object.defineProperty(req, "srv", {
+        get() {
+          const err = new Error("Choose a server first");
+          err.statusCode = 400;
+          throw err;
+        },
+      });
+    }
+    return next();
+  }
+
+  const requireAuth = (req, res, next) =>
+    auth.requireAuth(req, res, (err) => (err ? next(err) : resolveServer(req, res, next)));
 
   const jobService = deps.jobService || createJobService();
 
@@ -170,14 +194,14 @@ function createApp(deps = {}) {
       const result = await work(() => {});
       return res.json({ ok: true, ...result });
     }
-    if (jobService.getCurrent() || backupService.isBusy()) {
+    if (jobService.getCurrent() || req.srv.backupService.isBusy()) {
       return res.status(409).json({ error: "Another backup or world operation is still running" });
     }
-    return res.status(202).json({ ok: true, job: jobService.start(type, req.user.username, work) });
+    return res.status(202).json({ ok: true, job: jobService.start(type, req.user.username, work, req.srv.id) });
   }
 
-  function assertServerMayStart() {
-    if (backupService.blocksServerStart?.() || jobService.getCurrent()) {
+  function assertServerMayStart(req) {
+    if (req.srv.backupService.blocksServerStart?.() || jobService.getCurrent()?.serverId === req.srv.id) {
       const err = new Error("A backup or world change is still running. Start the server when it is done.");
       err.statusCode = 409;
       throw err;
@@ -204,8 +228,10 @@ function createApp(deps = {}) {
   app.get(
     "/api/modpack",
     asyncRoute(async (req, res) => {
-      const publicAddress = process.env.MC_PUBLIC_ADDRESS || "mc.ifs21009.fun";
-      const lanAddress = process.env.MC_LAN_ADDRESS || "172.22.44.36:25565";
+      // The modpack belongs to the first server, and this page is public.
+      const main = registry.get(DEFAULT_SERVER_ID)?.config;
+      const publicAddress = main?.publicAddress || process.env.MC_PUBLIC_ADDRESS || "mc.ifs21009.fun";
+      const lanAddress = main?.lanAddress || process.env.MC_LAN_ADDRESS || "172.22.44.36:25565";
       const manifestMap = new Map();
 
       let version = MODPACK_VERSION;
@@ -329,63 +355,63 @@ function createApp(deps = {}) {
   app.post("/api/auth/login", auth.handleLogin);
   app.post("/api/auth/logout", auth.handleLogout);
   app.get("/api/auth/me", auth.handleMe);
-  app.post("/api/auth/change-password", auth.requireAuth, auth.handleChangePassword);
+  app.post("/api/auth/change-password", requireAuth, auth.handleChangePassword);
 
   app.get(
     "/api/status",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("view_dashboard"),
     asyncRoute(async (req, res) => {
       const [server, taLock, worldSizeBytes, whitelistEnabled] = await Promise.all([
-        dockerService.getServerSummary(),
-        dockerService.getTaLockStatus(),
-        mcDataService.getWorldDiskUsage(),
-        typeof mcDataService.getWhitelistEnabled === "function"
-          ? mcDataService.getWhitelistEnabled()
+        req.srv.dockerService.getServerSummary(),
+        req.srv.dockerService.getTaLockStatus(),
+        req.srv.mcDataService.getWorldDiskUsage(),
+        typeof req.srv.mcDataService.getWhitelistEnabled === "function"
+          ? req.srv.mcDataService.getWhitelistEnabled()
           : Promise.resolve(false),
       ]);
 
       let players = { online: 0, max: 0, players: [] };
       if (server.state === "Running") {
         try {
-          players = await slpService.ping();
+          players = await req.srv.slpService.ping();
         } catch {
           // SLP may still be warming up
         }
       } else if (
         server.state === "Offline" &&
-        typeof rconService.isConnected === "function" &&
-        rconService.isConnected() &&
-        typeof rconService.disconnect === "function"
+        typeof req.srv.rconService.isConnected === "function" &&
+        req.srv.rconService.isConnected() &&
+        typeof req.srv.rconService.disconnect === "function"
       ) {
-        await rconService.disconnect().catch(() => {});
+        await req.srv.rconService.disconnect().catch(() => {});
       }
 
       const tps =
-        server.state === "Running" && typeof rconService.getCachedTps === "function"
-          ? rconService.getCachedTps()
+        server.state === "Running" && typeof req.srv.rconService.getCachedTps === "function"
+          ? req.srv.rconService.getCachedTps()
           : null;
 
       let ops;
       if (
-        (req.user.role === "admin" || req.user.permissions.includes("players_manage")) &&
-        typeof mcDataService.readOps === "function"
+        req.serverPermissions.includes("players_manage") &&
+        typeof req.srv.mcDataService.readOps === "function"
       ) {
         try {
-          const opsRows = await mcDataService.readOps();
+          const opsRows = await req.srv.mcDataService.readOps();
           ops = opsRows.map((o) => o.name);
         } catch {
           ops = [];
         }
       }
 
-      const publicAddress = process.env.MC_PUBLIC_ADDRESS || "mc.ifs21009.fun";
-      const lanAddress = process.env.MC_LAN_ADDRESS || "172.22.44.36:25565";
+      const publicAddress = req.srv.config.publicAddress;
+      const lanAddress = req.srv.config.lanAddress;
 
       res.json({
         server,
         taLock,
-        restartNeeded: needsRestart(server),
+        restartNeeded: req.srv.needsRestart(server),
         players,
         tps,
         whitelistEnabled,
@@ -402,10 +428,10 @@ function createApp(deps = {}) {
 
   app.get(
     "/api/tps",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("view_dashboard"),
     asyncRoute(async (req, res) => {
-      const server = await dockerService.getServerSummary();
+      const server = await req.srv.dockerService.getServerSummary();
       if (server.state !== "Running") {
         return res.json({
           online: false,
@@ -416,30 +442,30 @@ function createApp(deps = {}) {
         });
       }
       const force = req.query.force === "1" || req.query.force === "true";
-      const tps = await rconService.getTps({ force });
+      const tps = await req.srv.rconService.getTps({ force });
       return res.json({ online: true, ...tps });
     })
   );
 
   app.post(
     "/api/power/start",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("power_start"),
     asyncRoute(async (req, res) => {
-      assertServerMayStart();
-      const result = await dockerService.startServer();
+      assertServerMayStart(req);
+      const result = await req.srv.dockerService.startServer();
       res.json({ ok: true, ...result });
     })
   );
 
   app.post(
     "/api/power/stop",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("power_stop"),
     asyncRoute(async (req, res) => {
-      const result = await dockerService.stopServer((cmd) => rconService.sendCommand(cmd));
-      if (typeof rconService.disconnect === "function") {
-        await rconService.disconnect().catch(() => {});
+      const result = await req.srv.dockerService.stopServer((cmd) => req.srv.rconService.sendCommand(cmd));
+      if (typeof req.srv.rconService.disconnect === "function") {
+        await req.srv.rconService.disconnect().catch(() => {});
       }
       res.json({ ok: true, ...result });
     })
@@ -447,14 +473,14 @@ function createApp(deps = {}) {
 
   app.post(
     "/api/power/restart",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("power_start"),
     auth.requirePermission("power_stop"),
     asyncRoute(async (req, res) => {
-      assertServerMayStart();
-      const result = await dockerService.restartServer((cmd) => rconService.sendCommand(cmd));
-      if (typeof rconService.disconnect === "function") {
-        await rconService.disconnect().catch(() => {});
+      assertServerMayStart(req);
+      const result = await req.srv.dockerService.restartServer((cmd) => req.srv.rconService.sendCommand(cmd));
+      if (typeof req.srv.rconService.disconnect === "function") {
+        await req.srv.rconService.disconnect().catch(() => {});
       }
       res.json({ ok: true, ...result });
     })
@@ -462,10 +488,10 @@ function createApp(deps = {}) {
 
   app.post(
     "/api/console/command",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("console_send"),
     asyncRoute(async (req, res) => {
-      const summary = await dockerService.getServerSummary();
+      const summary = await req.srv.dockerService.getServerSummary();
       if (summary.state !== "Running") {
         return res.status(409).json({
           error:
@@ -474,32 +500,32 @@ function createApp(deps = {}) {
               : "Server is offline. Start mc-server before running console commands.",
         });
       }
-      const output = await rconService.sendCommand(req.body?.command);
+      const output = await req.srv.rconService.sendCommand(req.body?.command);
       res.json({ ok: true, output });
     })
   );
 
   app.get(
     "/api/players",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("players_manage"),
     asyncRoute(async (req, res) => {
       const [summary, whitelist, ops, banned, whitelistEnabled] = await Promise.all([
-        dockerService.getServerSummary(),
-        mcDataService.readWhitelist(),
-        mcDataService.readOps(),
-        typeof mcDataService.readBannedPlayers === "function"
-          ? mcDataService.readBannedPlayers()
+        req.srv.dockerService.getServerSummary(),
+        req.srv.mcDataService.readWhitelist(),
+        req.srv.mcDataService.readOps(),
+        typeof req.srv.mcDataService.readBannedPlayers === "function"
+          ? req.srv.mcDataService.readBannedPlayers()
           : Promise.resolve([]),
-        typeof mcDataService.getWhitelistEnabled === "function"
-          ? mcDataService.getWhitelistEnabled()
+        typeof req.srv.mcDataService.getWhitelistEnabled === "function"
+          ? req.srv.mcDataService.getWhitelistEnabled()
           : Promise.resolve(false),
       ]);
 
       let onlineInfo = { online: 0, max: 0, players: [] };
       if (summary.state === "Running") {
         try {
-          onlineInfo = await slpService.ping();
+          onlineInfo = await req.srv.slpService.ping();
         } catch {
           // Ignore transient SLP error
         }
@@ -518,11 +544,11 @@ function createApp(deps = {}) {
 
   app.post(
     "/api/players/kick",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("players_manage"),
     asyncRoute(async (req, res) => {
-      const username = mcDataService.validateUsername(req.body?.username);
-      const summary = await dockerService.getServerSummary();
+      const username = req.srv.mcDataService.validateUsername(req.body?.username);
+      const summary = await req.srv.dockerService.getServerSummary();
       if (summary.state !== "Running") {
         return res.status(409).json({ error: "Server must be Running to kick a player." });
       }
@@ -530,228 +556,228 @@ function createApp(deps = {}) {
         .replace(/[\r\n]/g, " ")
         .trim()
         .slice(0, 100);
-      const output = await rconService.sendCommand(`kick ${username} ${reason}`);
+      const output = await req.srv.rconService.sendCommand(`kick ${username} ${reason}`);
       res.json({ ok: true, output });
     })
   );
 
   app.post(
     "/api/players/gamemode",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("players_manage"),
     asyncRoute(async (req, res) => {
-      const username = mcDataService.validateUsername(req.body?.username);
+      const username = req.srv.mcDataService.validateUsername(req.body?.username);
       const gamemode = String(req.body?.gamemode || "").trim().toLowerCase();
       if (!VALID_GAMEMODES.has(gamemode)) {
         return res.status(400).json({
           error: "Invalid gamemode (must be survival, creative, adventure, or spectator)",
         });
       }
-      const summary = await dockerService.getServerSummary();
+      const summary = await req.srv.dockerService.getServerSummary();
       if (summary.state !== "Running") {
         return res.status(409).json({ error: "Server must be Running to change gamemode." });
       }
-      const output = await rconService.sendCommand(`gamemode ${gamemode} ${username}`);
+      const output = await req.srv.rconService.sendCommand(`gamemode ${gamemode} ${username}`);
       res.json({ ok: true, username, gamemode, output });
     })
   );
 
   app.post(
     "/api/players/tp",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("players_manage"),
     asyncRoute(async (req, res) => {
-      const username = mcDataService.validateUsername(req.body?.username);
-      const target = mcDataService.validateUsername(req.body?.target);
+      const username = req.srv.mcDataService.validateUsername(req.body?.username);
+      const target = req.srv.mcDataService.validateUsername(req.body?.target);
       if (username.toLowerCase() === target.toLowerCase()) {
         return res.status(400).json({ error: "Target player must be different" });
       }
-      const summary = await dockerService.getServerSummary();
+      const summary = await req.srv.dockerService.getServerSummary();
       if (summary.state !== "Running") {
         return res.status(409).json({ error: "Server must be Running to teleport a player." });
       }
-      const output = await rconService.sendCommand(`tp ${username} ${target}`);
+      const output = await req.srv.rconService.sendCommand(`tp ${username} ${target}`);
       res.json({ ok: true, username, target, output });
     })
   );
 
   app.post(
     "/api/players/ban",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("players_manage"),
     asyncRoute(async (req, res) => {
-      const username = mcDataService.validateUsername(req.body?.username);
+      const username = req.srv.mcDataService.validateUsername(req.body?.username);
       const reason =
         String(req.body?.reason || "Banned by admin")
           .replace(/[\r\n]/g, " ")
           .trim()
           .slice(0, 150) || "Banned by admin";
 
-      const summary = await dockerService.getServerSummary();
+      const summary = await req.srv.dockerService.getServerSummary();
       if (summary.state === "Running") {
-        const output = await rconService.sendCommand(`ban ${username} ${reason}`);
+        const output = await req.srv.rconService.sendCommand(`ban ${username} ${reason}`);
         await new Promise((r) => setTimeout(r, 150));
-        const banned = await mcDataService.readBannedPlayers();
+        const banned = await req.srv.mcDataService.readBannedPlayers();
         return res.json({ ok: true, mode: "rcon", output, banned });
       }
       if (summary.state === "Starting") {
         return res.status(409).json({ error: "Server is starting; wait until Running or Offline." });
       }
-      const result = await mcDataService.banPlayerOffline(username, reason);
+      const result = await req.srv.mcDataService.banPlayerOffline(username, reason);
       return res.json({ ok: true, mode: "offline-json", banned: result.list });
     })
   );
 
-  async function handlePardon(rawUsername, res) {
-    const username = mcDataService.validateUsername(rawUsername);
-    const summary = await dockerService.getServerSummary();
+  async function handlePardon(req, rawUsername, res) {
+    const username = req.srv.mcDataService.validateUsername(rawUsername);
+    const summary = await req.srv.dockerService.getServerSummary();
     if (summary.state === "Running") {
-      const output = await rconService.sendCommand(`pardon ${username}`);
+      const output = await req.srv.rconService.sendCommand(`pardon ${username}`);
       await new Promise((r) => setTimeout(r, 150));
-      const banned = await mcDataService.readBannedPlayers();
+      const banned = await req.srv.mcDataService.readBannedPlayers();
       return res.json({ ok: true, mode: "rcon", output, banned });
     }
     if (summary.state === "Starting") {
       return res.status(409).json({ error: "Server is starting; wait until Running or Offline." });
     }
-    const result = await mcDataService.pardonPlayerOffline(username);
+    const result = await req.srv.mcDataService.pardonPlayerOffline(username);
     return res.json({ ok: true, mode: "offline-json", banned: result.list });
   }
 
   app.post(
     "/api/players/pardon",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("players_manage"),
-    asyncRoute(async (req, res) => handlePardon(req.body?.username, res))
+    asyncRoute(async (req, res) => handlePardon(req, req.body?.username, res))
   );
 
   app.delete(
     "/api/bans/:username",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("players_manage"),
-    asyncRoute(async (req, res) => handlePardon(req.params.username, res))
+    asyncRoute(async (req, res) => handlePardon(req, req.params.username, res))
   );
 
   app.post(
     "/api/whitelist",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("players_manage"),
     asyncRoute(async (req, res) => {
-      const username = mcDataService.validateUsername(req.body?.username);
-      const summary = await dockerService.getServerSummary();
+      const username = req.srv.mcDataService.validateUsername(req.body?.username);
+      const summary = await req.srv.dockerService.getServerSummary();
       if (summary.state === "Running") {
-        const output = await rconService.sendCommand(`whitelist add ${username}`);
+        const output = await req.srv.rconService.sendCommand(`whitelist add ${username}`);
         await new Promise((r) => setTimeout(r, 150));
-        const whitelist = await mcDataService.readWhitelist();
+        const whitelist = await req.srv.mcDataService.readWhitelist();
         return res.json({ ok: true, mode: "rcon", output, whitelist });
       }
       if (summary.state === "Starting") {
         return res.status(409).json({ error: "Server is starting; wait until Running or Offline." });
       }
-      const result = await mcDataService.addWhitelistOffline(username);
+      const result = await req.srv.mcDataService.addWhitelistOffline(username);
       return res.json({ ok: true, mode: "offline-json", whitelist: result.list });
     })
   );
 
   app.delete(
     "/api/whitelist/:username",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("players_manage"),
     asyncRoute(async (req, res) => {
-      const username = mcDataService.validateUsername(req.params.username);
-      const summary = await dockerService.getServerSummary();
+      const username = req.srv.mcDataService.validateUsername(req.params.username);
+      const summary = await req.srv.dockerService.getServerSummary();
       if (summary.state === "Running") {
-        const output = await rconService.sendCommand(`whitelist remove ${username}`);
+        const output = await req.srv.rconService.sendCommand(`whitelist remove ${username}`);
         await new Promise((r) => setTimeout(r, 150));
-        const whitelist = await mcDataService.readWhitelist();
+        const whitelist = await req.srv.mcDataService.readWhitelist();
         return res.json({ ok: true, mode: "rcon", output, whitelist });
       }
       if (summary.state === "Starting") {
         return res.status(409).json({ error: "Server is starting; wait until Running or Offline." });
       }
-      const result = await mcDataService.removeWhitelistOffline(username);
+      const result = await req.srv.mcDataService.removeWhitelistOffline(username);
       return res.json({ ok: true, mode: "offline-json", whitelist: result.list });
     })
   );
 
   app.post(
     "/api/ops",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("players_manage"),
     asyncRoute(async (req, res) => {
-      const username = mcDataService.validateUsername(req.body?.username);
-      const summary = await dockerService.getServerSummary();
+      const username = req.srv.mcDataService.validateUsername(req.body?.username);
+      const summary = await req.srv.dockerService.getServerSummary();
       if (summary.state === "Running") {
-        const output = await rconService.sendCommand(`op ${username}`);
+        const output = await req.srv.rconService.sendCommand(`op ${username}`);
         await new Promise((r) => setTimeout(r, 150));
-        const ops = await mcDataService.readOps();
+        const ops = await req.srv.mcDataService.readOps();
         return res.json({ ok: true, mode: "rcon", output, ops });
       }
       if (summary.state === "Starting") {
         return res.status(409).json({ error: "Server is starting; wait until Running or Offline." });
       }
-      const result = await mcDataService.addOpOffline(username);
+      const result = await req.srv.mcDataService.addOpOffline(username);
       return res.json({ ok: true, mode: "offline-json", ops: result.list });
     })
   );
 
   app.delete(
     "/api/ops/:username",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("players_manage"),
     asyncRoute(async (req, res) => {
-      const username = mcDataService.validateUsername(req.params.username);
-      const summary = await dockerService.getServerSummary();
+      const username = req.srv.mcDataService.validateUsername(req.params.username);
+      const summary = await req.srv.dockerService.getServerSummary();
       if (summary.state === "Running") {
-        const output = await rconService.sendCommand(`deop ${username}`);
+        const output = await req.srv.rconService.sendCommand(`deop ${username}`);
         await new Promise((r) => setTimeout(r, 150));
-        const ops = await mcDataService.readOps();
+        const ops = await req.srv.mcDataService.readOps();
         return res.json({ ok: true, mode: "rcon", output, ops });
       }
       if (summary.state === "Starting") {
         return res.status(409).json({ error: "Server is starting; wait until Running or Offline." });
       }
-      const result = await mcDataService.removeOpOffline(username);
+      const result = await req.srv.mcDataService.removeOpOffline(username);
       return res.json({ ok: true, mode: "offline-json", ops: result.list });
     })
   );
 
   app.get(
     "/api/config",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("config_edit"),
     asyncRoute(async (req, res) => {
       const [config, worldSizeBytes, summary] = await Promise.all([
-        mcDataService.readConfig(),
-        mcDataService.getWorldDiskUsage(),
-        dockerService.getServerSummary(),
+        req.srv.mcDataService.readConfig(),
+        req.srv.mcDataService.getWorldDiskUsage(),
+        req.srv.dockerService.getServerSummary(),
       ]);
       res.json({
         config,
         groups: GROUPS,
         properties: PROPERTIES.map(({ liveCommand, ...spec }) => ({ ...spec, live: Boolean(liveCommand) })),
         worldSizeBytes,
-        restartRequired: needsRestart(summary),
+        restartRequired: req.srv.needsRestart(summary),
       });
     })
   );
 
   app.put(
     "/api/config",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("config_edit"),
     asyncRoute(async (req, res) => {
-      const changes = await mcDataService.findConfigChanges(req.body?.config || req.body);
-      const summary = await dockerService.getServerSummary();
+      const changes = await req.srv.mcDataService.findConfigChanges(req.body?.config || req.body);
+      const summary = await req.srv.dockerService.getServerSummary();
       // Some commands make the server rewrite server.properties from memory, which would drop
       // other saved changes. So keep a copy, run the commands, and write the file last.
-      const raw = await mcDataService.readRawProperties();
+      const raw = await req.srv.mcDataService.readRawProperties();
       let appliedLive = 0;
       if (summary.state === "Running") {
         for (const { key, liveCommand } of PROPERTIES) {
           if (!liveCommand || !(key in changes)) continue;
           try {
-            await rconService.sendCommand(liveCommand(changes[key]));
+            await req.srv.rconService.sendCommand(liveCommand(changes[key]));
             appliedLive += 1;
           } catch {
             // It is still saved below and applies after a restart
@@ -759,41 +785,20 @@ function createApp(deps = {}) {
         }
         if (appliedLive > 0) await new Promise((r) => setTimeout(r, 200));
       }
-      if (Object.keys(changes).length > appliedLive) markRestartNeeded();
-      const config = await mcDataService.updateConfig(changes, { raw });
-      res.json({ ok: true, config, changed: Object.keys(changes), restartRequired: needsRestart(summary) });
+      if (Object.keys(changes).length > appliedLive) req.srv.markRestartNeeded();
+      const config = await req.srv.mcDataService.updateConfig(changes, { raw });
+      res.json({ ok: true, config, changed: Object.keys(changes), restartRequired: req.srv.needsRestart(summary) });
     })
   );
 
-  // Live game rules (over RCON). Reading them all takes a few seconds, so keep them briefly.
-  let gameruleCache = null;
-
-  async function readGamerules(startedAt, refresh) {
-    const fresh =
-      gameruleCache &&
-      gameruleCache.startedAt === startedAt &&
-      Date.now() - gameruleCache.at < GAMERULE_CACHE_MS;
-    if (!fresh || refresh) {
-      const values = {};
-      for (const spec of GAMERULES) {
-        values[spec.key] = parseGameruleResponse(
-          await rconService.sendCommand(`gamerule ${spec.key}`),
-          spec
-        );
-      }
-      gameruleCache = { startedAt, at: Date.now(), values };
-    }
-    return gameruleCache.values;
-  }
-
   app.get(
     "/api/gamerules",
-    auth.requireAuth,
+    requireAuth,
     requireConfigOrConsole,
     asyncRoute(async (req, res) => {
-      const summary = await dockerService.getServerSummary();
+      const summary = await req.srv.dockerService.getServerSummary();
       const online = summary.state === "Running";
-      const values = online ? await readGamerules(summary.startedAt, req.query.refresh === "1") : {};
+      const values = online ? await req.srv.readGamerules(summary.startedAt, req.query.refresh === "1") : {};
       res.json({
         online,
         groups: GROUPS,
@@ -804,7 +809,7 @@ function createApp(deps = {}) {
 
   app.put(
     "/api/gamerules",
-    auth.requireAuth,
+    requireAuth,
     requireConfigOrConsole,
     asyncRoute(async (req, res) => {
       const spec = findGameruleSpec(req.body?.rule);
@@ -818,36 +823,36 @@ function createApp(deps = {}) {
       if (spec.type === "int" && (!/^\d{1,10}$/.test(value) || Number(value) > spec.max)) {
         return res.status(400).json({ error: `${spec.key} must be a whole number from 0 to ${spec.max}` });
       }
-      const summary = await dockerService.getServerSummary();
+      const summary = await req.srv.dockerService.getServerSummary();
       if (summary.state !== "Running") {
         return res.status(409).json({ error: "Start the server to change game rules." });
       }
-      const output = await rconService.sendCommand(`gamerule ${spec.key} ${value}`);
+      const output = await req.srv.rconService.sendCommand(`gamerule ${spec.key} ${value}`);
       const saved = parseGameruleResponse(output, spec);
       if (saved === null) {
         return res.status(502).json({ error: `The server refused this change: ${output || "no answer"}` });
       }
-      if (gameruleCache) gameruleCache.values[spec.key] = saved;
+      if (req.srv.gameruleCache) req.srv.gameruleCache.values[spec.key] = saved;
       return res.json({ ok: true, key: spec.key, value: saved });
     })
   );
 
   // File manager for the whole Minecraft folder (files_manage)
-  const requireFiles = [auth.requireAuth, auth.requirePermission("files_manage")];
+  const requireFiles = [requireAuth, auth.requirePermission("files_manage")];
   const fmRoute = (handler) => [
     ...requireFiles,
     asyncRoute(async (req, res) => res.json({ ok: true, ...(await handler(req)) })),
   ];
 
-  app.get("/api/fm/list", fmRoute((req) => fileManager.list(req.query.path)));
-  app.get("/api/fm/search", fmRoute((req) => fileManager.search(req.query.path, req.query.q)));
-  app.get("/api/fm/content", fmRoute((req) => fileManager.readText(req.query.path)));
+  app.get("/api/fm/list", fmRoute((req) => req.srv.fileManager.list(req.query.path)));
+  app.get("/api/fm/search", fmRoute((req) => req.srv.fileManager.search(req.query.path, req.query.q)));
+  app.get("/api/fm/content", fmRoute((req) => req.srv.fileManager.readText(req.query.path)));
   app.put(
     "/api/fm/content",
     ...requireFiles,
     express.text({ type: () => true, limit: MAX_EDIT_BYTES }),
     asyncRoute(async (req, res) => {
-      const result = await fileManager.writeText(
+      const result = await req.srv.fileManager.writeText(
         req.query.path,
         typeof req.body === "string" ? req.body : "",
         { version: req.query.version, force: req.query.force === "1" }
@@ -855,25 +860,25 @@ function createApp(deps = {}) {
       res.json({ ok: true, ...result });
     })
   );
-  app.post("/api/fm/create", fmRoute((req) => fileManager.createEntry(req.body?.path, req.body?.type)));
-  app.post("/api/fm/move", fmRoute((req) => fileManager.move(req.body?.items)));
-  app.post("/api/fm/delete", fmRoute((req) => fileManager.remove(req.body?.paths, req.user.username)));
+  app.post("/api/fm/create", fmRoute((req) => req.srv.fileManager.createEntry(req.body?.path, req.body?.type)));
+  app.post("/api/fm/move", fmRoute((req) => req.srv.fileManager.move(req.body?.items)));
+  app.post("/api/fm/delete", fmRoute((req) => req.srv.fileManager.remove(req.body?.paths, req.user.username)));
   app.post(
     "/api/fm/copy",
     ...requireFiles,
-    asyncRoute((req, res) => runLongTask(req, res, "file-copy", () => fileManager.copy(req.body?.items)))
+    asyncRoute((req, res) => runLongTask(req, res, "file-copy", () => req.srv.fileManager.copy(req.body?.items)))
   );
   app.post(
     "/api/fm/extract",
     ...requireFiles,
     asyncRoute((req, res) =>
-      runLongTask(req, res, "file-extract", (onStep) => fileManager.extract(req.body?.path, { onStep }))
+      runLongTask(req, res, "file-extract", (onStep) => req.srv.fileManager.extract(req.body?.path, { onStep }))
     )
   );
   app.put(
     "/api/fm/upload",
     fmRoute((req) =>
-      fileManager.uploadChunk({
+      req.srv.fileManager.uploadChunk({
         path: req.query.path,
         uploadId: req.query.uploadId,
         offset: req.query.offset,
@@ -884,16 +889,16 @@ function createApp(deps = {}) {
       })
     )
   );
-  app.delete("/api/fm/upload/:id", fmRoute((req) => fileManager.cancelUpload(req.params.id)));
-  app.get("/api/fm/trash", fmRoute(() => fileManager.listTrash()));
-  app.post("/api/fm/trash/:id/restore", fmRoute((req) => fileManager.restoreFromTrash(req.params.id)));
-  app.delete("/api/fm/trash/:id", fmRoute((req) => fileManager.purgeTrash(req.params.id)));
-  app.delete("/api/fm/trash", fmRoute(() => fileManager.purgeTrash()));
+  app.delete("/api/fm/upload/:id", fmRoute((req) => req.srv.fileManager.cancelUpload(req.params.id)));
+  app.get("/api/fm/trash", fmRoute((req) => req.srv.fileManager.listTrash()));
+  app.post("/api/fm/trash/:id/restore", fmRoute((req) => req.srv.fileManager.restoreFromTrash(req.params.id)));
+  app.delete("/api/fm/trash/:id", fmRoute((req) => req.srv.fileManager.purgeTrash(req.params.id)));
+  app.delete("/api/fm/trash", fmRoute((req) => req.srv.fileManager.purgeTrash()));
   app.get(
     "/api/fm/download",
     ...requireFiles,
     asyncRoute(async (req, res, next) => {
-      const item = await fileManager.openDownload(req.query.path);
+      const item = await req.srv.fileManager.openDownload(req.query.path);
       if (item.kind === "file") {
         return res.download(item.abs, item.name, { dotfiles: "allow" }, (err) => {
           if (err && !res.headersSent) next(err);
@@ -912,22 +917,22 @@ function createApp(deps = {}) {
   // Files, Chunked World Upload, World Reset, Plugins & Scoped Config Editor (backup_manage)
   app.post(
     "/api/world/upload/init",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const result = await worldFilesService.initWorldUpload(req.body || {});
+      const result = await req.srv.worldFilesService.initWorldUpload(req.body || {});
       res.json({ ok: true, ...result });
     })
   );
 
   app.post(
     "/api/world/upload/chunk",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
       const uploadId = req.query.uploadId || req.headers["x-upload-id"];
       const chunkIndex = req.query.chunkIndex ?? req.headers["x-chunk-index"];
-      const result = await worldFilesService.saveWorldChunk({
+      const result = await req.srv.worldFilesService.saveWorldChunk({
         uploadId,
         chunkIndex,
         stream: req,
@@ -938,32 +943,32 @@ function createApp(deps = {}) {
 
   app.post(
     "/api/world/upload/complete",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute((req, res) =>
       runLongTask(req, res, "world-upload", (onStep) =>
-        worldFilesService.completeWorldUpload(req.body?.uploadId, req.user.username, { onStep })
+        req.srv.worldFilesService.completeWorldUpload(req.body?.uploadId, req.user.username, { onStep })
       )
     )
   );
 
   app.delete(
     "/api/world/upload/:uploadId",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const result = await worldFilesService.abortWorldUpload(req.params.uploadId);
+      const result = await req.srv.worldFilesService.abortWorldUpload(req.params.uploadId);
       res.json({ ok: true, ...result });
     })
   );
 
   app.post(
     "/api/world/reset",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute((req, res) =>
       runLongTask(req, res, "world-reset", (onStep) =>
-        worldFilesService.resetWorld({
+        req.srv.worldFilesService.resetWorld({
           confirmText: req.body?.confirmText,
           levelSeed: req.body?.levelSeed,
           actorUsername: req.user.username,
@@ -975,36 +980,36 @@ function createApp(deps = {}) {
 
   app.get(
     "/api/mods",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const mods = await worldFilesService.listMods();
+      const mods = await req.srv.worldFilesService.listMods();
       res.json({ mods });
     })
   );
 
   app.post(
     "/api/mods/upload",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
       const filename = req.query.filename || req.headers["x-filename"];
-      const result = await worldFilesService.uploadMod({
+      const result = await req.srv.worldFilesService.uploadMod({
         filename,
         stream: req,
       });
-      markRestartNeeded();
+      req.srv.markRestartNeeded();
       res.json({ ok: true, ...result });
     })
   );
 
   app.delete(
     "/api/mods/:filename",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const result = await worldFilesService.deleteMod(req.params.filename);
-      markRestartNeeded();
+      const result = await req.srv.worldFilesService.deleteMod(req.params.filename);
+      req.srv.markRestartNeeded();
       res.json({ ok: true, ...result });
     })
   );
@@ -1012,71 +1017,71 @@ function createApp(deps = {}) {
   // Legacy aliases kept for backward compatibility
   app.get(
     "/api/plugins",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const plugins = await worldFilesService.listMods();
+      const plugins = await req.srv.worldFilesService.listMods();
       res.json({ plugins });
     })
   );
 
   app.post(
     "/api/plugins/upload",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
       const filename = req.query.filename || req.headers["x-filename"];
-      const result = await worldFilesService.uploadMod({
+      const result = await req.srv.worldFilesService.uploadMod({
         filename,
         stream: req,
       });
-      markRestartNeeded();
+      req.srv.markRestartNeeded();
       res.json({ ok: true, ...result });
     })
   );
 
   app.delete(
     "/api/plugins/:filename",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const result = await worldFilesService.deleteMod(req.params.filename);
-      markRestartNeeded();
+      const result = await req.srv.worldFilesService.deleteMod(req.params.filename);
+      req.srv.markRestartNeeded();
       res.json({ ok: true, ...result });
     })
   );
 
   app.get(
     "/api/files/configs",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const files = await worldFilesService.listScopedConfigFiles();
+      const files = await req.srv.worldFilesService.listScopedConfigFiles();
       res.json({ files });
     })
   );
 
   app.get(
     "/api/files/configs/content",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const file = await worldFilesService.readScopedConfigFile(req.query.path);
+      const file = await req.srv.worldFilesService.readScopedConfigFile(req.query.path);
       res.json(file);
     })
   );
 
   app.put(
     "/api/files/configs/content",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const result = await worldFilesService.writeScopedConfigFile(
+      const result = await req.srv.worldFilesService.writeScopedConfigFile(
         req.body?.path,
         req.body?.content,
         { force: req.body?.force === true }
       );
-      markRestartNeeded();
+      req.srv.markRestartNeeded();
       res.json(result);
     })
   );
@@ -1084,7 +1089,7 @@ function createApp(deps = {}) {
   // Progress of background backups, restores and world changes (backup_manage)
   app.get(
     "/api/jobs/current",
-    auth.requireAuth,
+    requireAuth,
     requireJobs,
     (req, res) => {
       res.json({ job: jobService.getCurrent() });
@@ -1093,7 +1098,7 @@ function createApp(deps = {}) {
 
   app.get(
     "/api/jobs/:id",
-    auth.requireAuth,
+    requireAuth,
     requireJobs,
     (req, res) => {
       const job = jobService.get(req.params.id);
@@ -1107,98 +1112,173 @@ function createApp(deps = {}) {
   // Backups & weekly schedule (backup_manage)
   app.get(
     "/api/backups/settings",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     (req, res) => {
-      res.json({ settings: backupService.getSettings() });
+      res.json({ settings: req.srv.backupService.getSettings() });
     }
   );
 
   app.put(
     "/api/backups/settings",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const { maxBackups } = backupService.validateSettings(req.body);
+      const { maxBackups } = req.srv.backupService.validateSettings(req.body);
       const wouldDelete =
-        maxBackups === undefined ? [] : backupService.previewRetention(maxBackups);
+        maxBackups === undefined ? [] : req.srv.backupService.previewRetention(maxBackups);
       if (wouldDelete.length > 0 && req.body.confirmPrune !== true) {
         return res.status(409).json({
           error: `This limit would permanently delete ${wouldDelete.length} backup(s)`,
           wouldDelete,
         });
       }
-      const settings = backupService.updateSettings(req.body);
-      const pruned = await backupService.enforceRetention();
+      const settings = req.srv.backupService.updateSettings(req.body);
+      const pruned = await req.srv.backupService.enforceRetention();
       return res.json({ ok: true, settings, pruned });
     })
   );
 
   app.get(
     "/api/backups",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     (req, res) => {
       res.json({
-        backups: backupService.listBackups(),
-        settings: backupService.getSettings(),
-        busy: backupService.isBusy(),
+        backups: req.srv.backupService.listBackups(),
+        settings: req.srv.backupService.getSettings(),
+        busy: req.srv.backupService.isBusy(),
       });
     }
   );
 
   app.post(
     "/api/backups",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute((req, res) =>
       runLongTask(req, res, "backup", (onStep) =>
-        backupService.createBackup({ type: "manual", createdBy: req.user.username, onStep })
+        req.srv.backupService.createBackup({ type: "manual", createdBy: req.user.username, onStep })
       )
     )
   );
 
   app.get(
     "/api/backups/:id/download",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const { row, filePath } = await backupService.getBackupForDownload(req.params.id);
+      const { row, filePath } = await req.srv.backupService.getBackupForDownload(req.params.id);
       res.download(filePath, row.filename);
     })
   );
 
   app.delete(
     "/api/backups/:id",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const result = await backupService.deleteBackup(req.params.id);
+      const result = await req.srv.backupService.deleteBackup(req.params.id);
       res.json({ ok: true, ...result });
     })
   );
 
   app.post(
     "/api/backups/:id/restore",
-    auth.requireAuth,
+    requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute((req, res) =>
       runLongTask(req, res, "restore", (onStep) =>
-        backupService.restoreBackup(req.params.id, req.user.username, { onStep })
+        req.srv.backupService.restoreBackup(req.params.id, req.user.username, { onStep })
       )
     )
   );
 
   // User & permission management (admin only)
-  app.get("/api/users", auth.requireAuth, auth.requireAdmin, (req, res) => {
+  // Servers this account may open, with a quick status for the server picker.
+  app.get(
+    "/api/servers",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const isAdmin = req.user.role === "admin";
+      const servers = await Promise.all(
+        registry
+          .list()
+          .filter((config) => canOpenServer(req.user, config.id))
+          .map(async (config) => {
+            const bundle = registry.get(config.id);
+            let state = "Unavailable";
+            let players = null;
+            try {
+              const docker = bundle.dockerService;
+              state = (await (docker.getServerState || docker.getServerSummary).call(docker)).state;
+              if (state === "Running") {
+                const ping = await Promise.race([
+                  bundle.slpService.ping(),
+                  new Promise((_, reject) => setTimeout(() => reject(new Error("slow")), 1500)),
+                ]);
+                players = { online: ping.online, max: ping.max };
+              }
+            } catch {
+              // Shown as unavailable or without a player count
+            }
+            const { id, name, game, versionLabel, publicAddress, lanAddress, showModpack } = config;
+            return {
+              id, name, game, versionLabel, publicAddress, lanAddress, showModpack, state, players,
+              permissions: permissionsOn(req.user, id),
+              ...(isAdmin ? { config } : {}),
+            };
+          })
+      );
+      res.json({ servers });
+    })
+  );
+
+  app.post(
+    "/api/servers",
+    requireAuth,
+    auth.requireAdmin,
+    asyncRoute(async (req, res) => res.status(201).json({ ok: true, server: await registry.add(req.body) }))
+  );
+  app.put(
+    "/api/servers/:id",
+    requireAuth,
+    auth.requireAdmin,
+    asyncRoute(async (req, res) => res.json({ ok: true, server: await registry.update(req.params.id, req.body) }))
+  );
+  app.delete("/api/servers/:id", requireAuth, auth.requireAdmin, (req, res) => {
+    registry.remove(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // { serverId: [permissions] or null } from the request, limited to servers that exist.
+  function readServerAccess(body) {
+    if (body?.servers === undefined) return undefined;
+    if (!body.servers || typeof body.servers !== "object" || Array.isArray(body.servers)) {
+      const err = new Error("servers must map server ids to permission lists");
+      err.statusCode = 400;
+      throw err;
+    }
+    for (const [id, perms] of Object.entries(body.servers)) {
+      if (!registry.has(id) || (perms !== null && !Array.isArray(perms))) {
+        const err = new Error(`Unknown server or invalid permissions: ${id}`);
+        err.statusCode = 400;
+        throw err;
+      }
+    }
+    return body.servers;
+  }
+
+  app.get("/api/users", requireAuth, auth.requireAdmin, (req, res) => {
     res.json({
       users: db.listUsers(),
+      servers: registry.list().map(({ id, name }) => ({ id, name })),
       allPermissions: ALL_PERMISSIONS,
       presets: PERMISSION_PRESETS,
     });
   });
 
-  app.post("/api/users", auth.requireAuth, auth.requireAdmin, (req, res) => {
+  app.post("/api/users", requireAuth, auth.requireAdmin, (req, res) => {
     const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
     const password = req.body?.password;
     const role = req.body?.role === "admin" ? "admin" : "member";
@@ -1214,16 +1294,18 @@ function createApp(deps = {}) {
       return res.status(409).json({ error: "Username already exists" });
     }
 
+    const servers = readServerAccess(req.body);
     const user = db.createUser({
       username,
       passwordHash: hashPassword(password),
       role,
       permissions,
+      servers,
     });
     return res.status(201).json({ ok: true, user });
   });
 
-  app.put("/api/users/:id", auth.requireAuth, auth.requireAdmin, (req, res) => {
+  app.put("/api/users/:id", requireAuth, auth.requireAdmin, (req, res) => {
     const targetId = Number(req.params.id);
     const existing = db.getUserById(targetId);
     if (!existing) {
@@ -1249,12 +1331,13 @@ function createApp(deps = {}) {
     const user = db.updateUser(targetId, {
       role: req.body?.role,
       permissions: req.body?.permissions,
+      servers: readServerAccess(req.body),
       isActive: req.body?.isActive,
     });
     return res.json({ ok: true, user });
   });
 
-  app.post("/api/users/:id/reset-password", auth.requireAuth, auth.requireAdmin, (req, res) => {
+  app.post("/api/users/:id/reset-password", requireAuth, auth.requireAdmin, (req, res) => {
     const targetId = Number(req.params.id);
     const existing = db.getUserById(targetId);
     if (!existing) {
@@ -1268,7 +1351,7 @@ function createApp(deps = {}) {
     return res.json({ ok: true, user });
   });
 
-  app.delete("/api/users/:id", auth.requireAuth, auth.requireAdmin, (req, res) => {
+  app.delete("/api/users/:id", requireAuth, auth.requireAdmin, (req, res) => {
     const targetId = Number(req.params.id);
     if (targetId === req.user.id) {
       return res.status(400).json({ error: "Cannot delete your own logged-in account" });
@@ -1284,7 +1367,7 @@ function createApp(deps = {}) {
     return res.json({ ok: true });
   });
 
-  const NO_CACHE_ASSETS = new Set(["index.html", "app.js", "files.js", "settings.js", "styles.css"]);
+  const NO_CACHE_ASSETS = new Set(["index.html", "app.js", "files.js", "settings.js", "servers.js", "styles.css"]);
   app.use(
     express.static(path.join(__dirname, "../public"), {
       etag: false,
@@ -1309,22 +1392,28 @@ function createApp(deps = {}) {
     res.status(status).json({ error: message, ...(err?.details || {}) });
   });
 
+  const main = registry.get(DEFAULT_SERVER_ID);
   return {
     app,
     db,
     auth,
-    dockerService,
-    rconService,
-    slpService,
-    mcDataService,
-    backupService,
-    worldFilesService,
+    registry,
+    dockerService: main?.dockerService,
+    rconService: main?.rconService,
+    slpService: main?.slpService,
+    mcDataService: main?.mcDataService,
+    backupService: main?.backupService,
+    worldFilesService: main?.worldFilesService,
   };
 }
 
-function attachConsoleServer(server, { auth, dockerService, checkIntervalMs = 3000 }) {
-  const canViewConsole = (user) =>
-    user.role === "admin" || user.permissions.includes("console_view");
+// With `registry`, ?server= picks the server; otherwise `dockerService` is the only one ("main").
+function attachConsoleServer(server, { auth, dockerService, registry, checkIntervalMs = 3000 }) {
+  const canViewConsole = (user, serverId) =>
+    user.role === "admin" || Boolean(user.servers?.[serverId]?.includes("console_view"));
+  const serverIdOf = (req) =>
+    new URL(req.url, "http://localhost").searchParams.get("server") || DEFAULT_SERVER_ID;
+  const dockerFor = (req) => (registry ? registry.get(serverIdOf(req))?.dockerService : dockerService);
   const wss = new WebSocketServer({ noServer: true });
 
   server.on("upgrade", (req, socket, head) => {
@@ -1340,7 +1429,7 @@ function attachConsoleServer(server, { auth, dockerService, checkIntervalMs = 30
       socket.destroy();
       return;
     }
-    if (!canViewConsole(user)) {
+    if (!canViewConsole(user, serverIdOf(req)) || !dockerFor(req)) {
       socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
       socket.destroy();
       return;
@@ -1351,6 +1440,7 @@ function attachConsoleServer(server, { auth, dockerService, checkIntervalMs = 30
   });
 
   wss.on("connection", (ws, req) => {
+    const dockerService = dockerFor(req);
     let closed = false;
     let activeStream = null;
     let watcherTimer = null;
@@ -1398,7 +1488,7 @@ function attachConsoleServer(server, { auth, dockerService, checkIntervalMs = 30
       try {
         // Access can be revoked while the console is open.
         const user = auth.getSessionFromRequest(req);
-        if (!user || !canViewConsole(user)) {
+        if (!user || !canViewConsole(user, serverIdOf(req))) {
           ws.close(4401, "Access ended");
           return;
         }
@@ -1422,11 +1512,11 @@ function attachConsoleServer(server, { auth, dockerService, checkIntervalMs = 30
 }
 
 function startServer() {
-  const { app, auth, dockerService, backupService } = createApp();
-  backupService.startScheduler();
+  const { app, auth, registry } = createApp();
+  registry.startSchedulers();
 
   const server = http.createServer(app);
-  attachConsoleServer(server, { auth, dockerService });
+  attachConsoleServer(server, { auth, registry });
 
   const port = Number(process.env.PORT || 3000);
   server.listen(port, "0.0.0.0", () => {

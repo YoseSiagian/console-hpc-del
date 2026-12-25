@@ -788,3 +788,47 @@ dialog::backdrop { background: rgba(0,0,0,0.6); }
 @media (prefers-reduced-motion: reduce) {
   .switch::after, .progress-bar { transition: none; }
 }
+
+/* Login, server list and server panel */
+.login-card { max-width: 380px; }
+.login-sub { margin: 6px 0 18px; }
+.back-btn { align-self: flex-start; margin-bottom: 6px; }
+.topbar-left { display: flex; flex-direction: column; }
+.checkbox-row { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 0.88rem; }
+.checkbox-row input { width: auto; margin: 0; }
+.server-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 14px;
+}
+.server-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  min-width: 0;
+}
+.server-card-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.server-card-head h2 { margin: 0; font-size: 1.05rem; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.server-card p { margin: 0; }
+.server-card-players { font-size: 0.9rem; }
+.server-card-actions { display: flex; gap: 8px; margin-top: auto; }
+.server-card-actions .btn-primary { flex: 1; }
+.server-card-add {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-height: 190px;
+  border-style: dashed;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.server-card-add:hover { border-color: var(--accent); }
+.server-dialog { width: min(720px, calc(100vw - 32px)); }
+.server-dialog .config-grid { margin-top: 12px; }
+.server-dialog .checkbox-row { grid-column: 1 / -1; }
+.inline-perm-editor .quick-actions { margin-top: 10px; }
