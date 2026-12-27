@@ -402,4 +402,15 @@ test("OAuth callback, deleteLocalAfterUpload, Drive-only restore, and RBAC work 
   // Temp downloaded archive must be cleaned up
   const leftover = (await fs.readdir(dirs.backups)).filter((n) => n.startsWith(".gdrive-restore-"));
   assert.equal(leftover.length, 0);
+
+  // Public privacy and terms pages are accessible without login
+  for (const [route, expected] of [
+    ["/privacy", /Privacy Policy/i],
+    ["/terms", /Terms of Service/i],
+  ]) {
+    const pubRes = await fetch(`${base}${route}`);
+    assert.equal(pubRes.status, 200);
+    assert.match(pubRes.headers.get("content-type") || "", /text\/html/i);
+    assert.match(await pubRes.text(), expected);
+  }
 });

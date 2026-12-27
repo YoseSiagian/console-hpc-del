@@ -1511,6 +1511,13 @@ function createApp(deps = {}) {
     return res.json({ ok: true });
   });
 
+  app.get("/privacy", (_req, res) => {
+    res.sendFile(path.join(__dirname, "../public/privacy.html"));
+  });
+  app.get("/terms", (_req, res) => {
+    res.sendFile(path.join(__dirname, "../public/terms.html"));
+  });
+
   const NO_CACHE_ASSETS = new Set(["index.html", "app.js", "files.js", "settings.js", "servers.js", "styles.css"]);
   app.use(
     express.static(path.join(__dirname, "../public"), {

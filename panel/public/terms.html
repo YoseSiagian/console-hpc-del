@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terms of Service — MC Panel Backup</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0d1117;
+      --surface: #161b22;
+      --border: #2d3643;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #3b82f6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      padding: 32px 16px;
+    }
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 28px 32px;
+    }
+    h1 { margin: 0 0 6px; font-size: 1.6rem; }
+    h2 { margin: 24px 0 8px; font-size: 1.1rem; }
+    p, li { color: var(--text); font-size: 0.95rem; }
+    .meta { color: var(--muted); font-size: 0.85rem; margin-bottom: 20px; }
+    code {
+      background: #1f2630;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 6px;
+      font-size: 0.86rem;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    footer {
+      margin-top: 28px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 0.85rem;
+      color: var(--muted);
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Terms of Service</h1>
+    <p class="meta">MC Panel Backup (<code>mc-panel.ifs21009.fun</code>) · Last updated: December 28, 2026</p>
+
+    <h2>1. Service Description</h2>
+    <p>
+      <strong>MC Panel Backup</strong> is a self-hosted web panel for managing a private/community
+      Minecraft server, including optional backups of Minecraft world data to a user-selected
+      Google Drive account using Google OAuth 2.0 (<code>drive.file</code> and <code>userinfo.email</code>).
+    </p>
+
+    <h2>2. User Responsibilities</h2>
+    <ul>
+      <li>Use only Google accounts you own or are authorized to connect for backups.</li>
+      <li>Ensure you have sufficient Google Drive storage quota for the backup archives you create and retain.</li>
+      <li>Keep your panel login credentials confidential.</li>
+    </ul>
+
+    <h2>3. Storage &amp; Availability</h2>
+    <p>
+      This tool is provided on an <strong>"as is"</strong> basis without warranties of uninterrupted
+      availability or guaranteed recovery. Backup retention settings configured inside the panel may
+      automatically delete older backups created by this app to free storage space.
+    </p>
+
+    <h2>4. Disconnecting &amp; Termination</h2>
+    <p>
+      You may stop using Google Drive backup and disconnect your account at any time via MC Panel →
+      <strong>Backups</strong> or through your Google Account security settings. See our
+      <a href="/privacy">Privacy Policy</a> for details on data handling and token removal.
+    </p>
+
+    <h2>5. Contact</h2>
+    <p>
+      Questions about these terms may be sent to:
+      <a href="mailto:sirno0bone@gmail.com">sirno0bone@gmail.com</a>
+    </p>
+
+    <footer>
+      <a href="/">← Back to MC Panel</a>
+      <a href="/privacy">Privacy Policy</a>
+    </footer>
+  </main>
+</body>
+</html>
