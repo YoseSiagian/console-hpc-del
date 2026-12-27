@@ -1,0 +1,26 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.tar.gz
+/panel-data/
+/mc-data/
+/backups/
+/downloads/
+/servers/
+
+# Local-only operational logs, audit plans, and AI notes
+SETUP_LOG.md
+SETUP_REPORT.md
+AUDIT_PLAN.md
+*_LOG.md
+*_REPORT.md
+*_PLAN.md
+LOCAL_*.md
+.ai/
+.claude/
+.gemini/

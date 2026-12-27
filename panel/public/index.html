@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Game Panel</title>
+  <link rel="stylesheet" href="/styles.css?v=14" />
+</head>
+<body>
+  <div id="login-view" class="login-wrapper">
+    <div class="login-card">
+      <div class="brand-row">
+        <span class="brand-dot"></span>
+        <h1>Game Panel</h1>
+      </div>
+      <p class="muted small login-sub">Masuk untuk mengelola server kamu.</p>
+      <form id="login-form">
+        <label>
+          <span>Username</span>
+          <input id="login-user" name="username" type="text" autocomplete="username" required />
+        </label>
+        <label>
+          <span>Password</span>
+          <input id="login-pass" name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <div id="login-error" class="error-text hidden" role="alert"></div>
+        <button type="submit" class="btn btn-primary full-width">Masuk</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="home-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-row">
+          <span class="brand-dot"></span>
+          <h1>Game Panel</h1>
+          <span id="home-user-badge" class="badge badge-role"></span>
+        </div>
+        <span class="muted small">Pilih server untuk membuka console dan pengaturannya.</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-home-logout" class="btn btn-ghost">Logout</button>
+      </div>
+    </header>
+
+    <nav id="home-tabs" class="tabs">
+      <button class="tab" data-home="servers">Server Saya</button>
+      <button class="tab hidden" data-home="users" data-admin="true">Pengguna</button>
+      <button class="tab" data-home="account">Akun</button>
+    </nav>
+
+    <main>
+      <section id="home-servers" class="home-panel">
+        <div id="server-grid" class="server-grid" aria-live="polite"></div>
+      </section>
+
+      <section id="home-users" class="home-panel hidden">
+        <div class="card" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <h2>Buat Akun Teman / User Baru</h2>
+            <div class="quick-actions">
+              <button type="button" id="preset-friend" class="btn btn-sm btn-ghost">Preset: Teman (On/Off Saja)</button>
+              <button type="button" id="preset-friend-start" class="btn btn-sm btn-ghost">Preset: Teman (Start Saja)</button>
+              <button type="button" id="preset-mod" class="btn btn-sm btn-ghost">Preset: Moderator</button>
+            </div>
+          </div>
+          <form id="create-user-form">
+            <div class="config-grid">
+              <label>
+                <span>Username</span>
+                <input id="new-user-name" type="text" pattern="[A-Za-z0-9_.\-]{3,32}" placeholder="mis. budi" required />
+              </label>
+              <label>
+                <span>Password (min. 8 karakter)</span>
+                <input id="new-user-pass" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
+              </label>
+              <label>
+                <span>Server untuk izin di bawah</span>
+                <select id="new-user-server"></select>
+              </label>
+              <label>
+                <span>Role</span>
+                <select id="new-user-role">
+                  <option value="member">member</option>
+                  <option value="admin">admin</option>
+                </select>
+              </label>
+            </div>
+            <div class="perm-box" id="new-user-perms"></div>
+            <div class="config-actions" style="margin-top: 12px;">
+              <button type="submit" class="btn btn-primary">Buat User</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Daftar User Panel</h2>
+            <button id="btn-refresh-users" class="btn btn-sm btn-ghost">Refresh</button>
+          </div>
+          <div id="users-list" class="stack-list"></div>
+        </div>
+      </section>
+
+      <section id="home-account" class="home-panel hidden">
+        <div class="card" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <h2>Profil Akun</h2>
+          </div>
+          <p class="small">Login sebagai <strong id="account-username">-</strong> (<span id="account-role">-</span>)</p>
+          <p class="muted small">Izin aktif: <span id="account-perms">-</span></p>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Ubah Password</h2>
+              <p class="muted small">Disimpan langsung ke database SQLite terenkripsi hash <code>scrypt</code>.</p>
+            </div>
+          </div>
+          <form id="password-form" class="config-grid">
+            <label>
+              <span>Password Saat Ini</span>
+              <input id="pw-current" name="current_password" type="password" autocomplete="current-password" required />
+            </label>
+            <label>
+              <span>Password Baru (min. 8 karakter)</span>
+              <input id="pw-new" name="new_password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
+            </label>
+            <label>
+              <span>Konfirmasi Password Baru</span>
+              <input id="pw-confirm" name="confirm_password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required />
+            </label>
+            <div class="config-actions">
+              <button type="submit" class="btn btn-primary">Simpan Password Baru</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button type="button" id="btn-servers" class="btn btn-sm btn-ghost back-btn">← Semua server</button>
+        <div class="brand-row">
+          <span id="status-dot" class="status-dot dot-offline"></span>
+          <h1 id="server-name">Server</h1>
+          <span id="status-badge" class="badge badge-offline">Offline</span>
+          <span id="user-badge" class="badge badge-role">member</span>
+        </div>
+        <span class="muted small"><span id="server-version"></span> • <span id="whitelist-status-text">Whitelist Off</span></span>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-start" class="btn btn-success hidden">Start</button>
+        <button id="btn-restart" class="btn btn-warning hidden">Restart</button>
+        <button id="btn-stop" class="btn btn-danger hidden">Graceful Stop</button>
+        <button id="btn-logout" class="btn btn-ghost">Logout</button>
+      </div>
+    </header>
+
+    <div id="ta-lock-banner" class="ta-banner hidden">
+      <strong id="ta-lock-title">Resource Lock Active — Server Start Locked</strong>
+      <span id="ta-lock-detail">Container prioritas tinggi sedang aktif di host. Tombol Start/Restart dikunci sementara untuk mencegah OOM.</span>
+    </div>
+
+    <div id="job-banner" class="job-banner hidden" role="status">
+      <strong id="job-title"></strong>
+      <span id="job-step"></span>
+      <button type="button" id="job-close" class="btn btn-sm btn-ghost hidden">Tutup</button>
+    </div>
+
+    <div id="restart-banner" class="job-banner restart-banner hidden">
+      <span>Ada perubahan yang baru aktif setelah server direstart.</span>
+      <button type="button" id="btn-restart-now" class="btn btn-sm btn-warning">Restart sekarang</button>
+    </div>
+
+    <nav id="nav-tabs" class="tabs">
+      <button class="tab hidden" data-tab="dashboard" data-perm="view_dashboard">Dashboard</button>
+      <button class="tab hidden" data-tab="console" data-perm="console_view">Console</button>
+      <button class="tab hidden" data-tab="players" data-perm="players_manage">Players &amp; Whitelist</button>
+      <button class="tab hidden" data-tab="config" data-perm="config_edit,console_send">Server Config</button>
+      <button class="tab hidden" data-tab="backups" data-perm="backup_manage">Backups</button>
+      <button class="tab hidden" data-tab="files" data-perm="files_manage,backup_manage">Files &amp; World</button>
+      <button class="tab hidden" data-tab="modpack" data-modpack="true">Join &amp; Modpack</button>
+    </nav>
+
+    <main>
+      <section id="tab-dashboard" class="tab-panel hidden">
+        <section class="card monitor-card" aria-label="Live Server Monitoring">
+          <div class="monitor-header">
+            <h2 class="monitor-title">Live Server Monitoring</h2>
+            <span id="monitor-clock" class="monitor-clock" title="Waktu Indonesia Barat (WIB)">--.--.--</span>
+          </div>
+
+          <div class="meter-group">
+            <div class="meter-row">
+              <div class="meter-meta">
+                <span id="stat-cpu-label" class="meter-label">CPU</span>
+                <strong id="stat-cpu" class="meter-value">0.0%</strong>
+              </div>
+              <div class="meter-track" role="progressbar" aria-label="CPU usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div id="bar-cpu" class="meter-fill meter-fill-cpu" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="meter-row">
+              <div class="meter-meta">
+                <span class="meter-label">Memory (RAM)</span>
+                <strong id="stat-ram" class="meter-value">0 MB / 12.00 GiB (0%)</strong>
+              </div>
+              <div class="meter-track" role="progressbar" aria-label="Memory usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div id="bar-ram" class="meter-fill meter-fill-ram" style="width: 0%"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="net-live-row">
+            <div class="net-speeds">
+              <span class="net-speed-label">Internet Speed</span>
+              <span class="net-speed-chip net-rx" title="Download masuk ke server">
+                <span class="net-arrow">↓</span>
+                <strong id="stat-net-rx">0 B/s</strong>
+              </span>
+              <span class="net-speed-chip net-tx" title="Upload keluar dari server (termasuk streaming LOD Voxy)">
+                <span class="net-arrow">↑</span>
+                <strong id="stat-net-tx">0 B/s</strong>
+              </span>
+            </div>
+            <span id="stat-net-io" class="net-io-total">RX 0 KB · TX 0 KB</span>
+          </div>
+
+          <div class="monitor-meta-grid">
+            <div class="meta-cell">
+              <span class="stat-label">Players Online</span>
+              <strong id="stat-players" class="stat-value">0 / 10</strong>
+            </div>
+            <div class="meta-cell">
+              <div class="stat-head-row">
+                <span class="stat-label">Server TPS</span>
+                <button type="button" id="btn-refresh-tps" class="btn btn-xs btn-ghost" title="Baca TPS langsung via RCON">Refresh</button>
+              </div>
+              <strong id="stat-tps" class="stat-value">—</strong>
+              <span id="stat-tps-sub" class="muted xsmall">Server offline</span>
+            </div>
+            <div class="meta-cell">
+              <span class="stat-label">World Disk</span>
+              <strong id="stat-world-disk" class="stat-value">0 MB</strong>
+            </div>
+            <div class="meta-cell">
+              <span class="stat-label">Uptime</span>
+              <strong id="stat-uptime" class="stat-value">0m</strong>
+            </div>
+          </div>
+        </section>
+
+        <section class="charts-grid" aria-label="Resource Trend Charts">
+          <div class="card chart-card">
+            <div class="chart-header">
+              <div class="chart-title-group">
+                <h2 id="chart-cpu-ram-title">CPU &amp; RAM Trend (1h)</h2>
+                <div class="chart-range-group" role="group" aria-label="Rentang waktu grafik">
+                  <button type="button" class="chart-range-btn" data-range="15m">15m</button>
+                  <button type="button" class="chart-range-btn active" data-range="1h">1h</button>
+                </div>
+              </div>
+              <div class="chart-legend">
+                <span class="legend-item legend-cpu"><i></i>CPU</span>
+                <span class="legend-item legend-ram"><i></i>RAM</span>
+              </div>
+            </div>
+            <div class="chart-stage">
+              <div id="chart-cpu-ram" class="chart-svg-wrap"></div>
+              <div id="tooltip-cpu-ram" class="chart-tooltip hidden" role="tooltip"></div>
+            </div>
+          </div>
+
+          <div class="card chart-card">
+            <div class="chart-header">
+              <div class="chart-title-group">
+                <h2 id="chart-net-title">Internet Speed Trend (1h)</h2>
+                <span id="net-peak-badge" class="badge badge-net-peak">Peak 0 B/s</span>
+              </div>
+              <div class="chart-legend">
+                <span class="legend-item legend-rx"><i></i>Download (RX)</span>
+                <span class="legend-item legend-tx"><i></i>Upload (TX)</span>
+              </div>
+            </div>
+            <div class="chart-stage">
+              <div id="chart-network" class="chart-svg-wrap"></div>
+              <div id="tooltip-network" class="chart-tooltip hidden" role="tooltip"></div>
+            </div>
+          </div>
+        </section>
+
+        <div class="players-grid">
+          <div class="card">
+            <div class="card-header">
+              <h2>Alamat Koneksi Server</h2>
+            </div>
+            <p class="muted small">Alamat untuk masuk ke server ini:</p>
+            <div class="address-group">
+              <div id="address-public-row">
+                <span class="address-label">Publik</span>
+                <div class="address-box">
+                  <code id="server-address-public">play.example.com</code>
+                  <button type="button" class="btn btn-sm btn-primary btn-copy" data-copy-target="server-address-public">Copy</button>
+                </div>
+              </div>
+              <div id="address-lan-row">
+                <span class="address-label">LAN / Lokal</span>
+                <div class="address-box">
+                  <code id="server-address-lan">127.0.0.1:25565</code>
+                  <button type="button" class="btn btn-sm btn-ghost btn-copy" data-copy-target="server-address-lan">Copy</button>
+                </div>
+              </div>
+            </div>
+            <p class="muted small" style="margin-top: 10px;">
+              Kalau server sedang mati, tekan <strong>Start</strong> di atas untuk menyalakannya.
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Pemain Sedang Online</h2>
+            </div>
+            <ul id="dashboard-online-list" class="entity-list"></ul>
+          </div>
+        </div>
+
+        <div id="dashboard-quick-card" class="card hidden" style="margin-top: 14px;">
+          <div class="card-header">
+            <h2>Quick Actions</h2>
+            <div class="quick-actions">
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd dash-online-only" data-cmd="time set day">Set Day</button>
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd dash-online-only" data-cmd="time set night">Set Night</button>
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd dash-online-only" data-cmd="weather clear">Clear Weather</button>
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd dash-online-only" data-cmd="save-all">Save All</button>
+            </div>
+          </div>
+          <form id="dash-say-form" class="broadcast-row">
+            <input id="dash-say-input" type="text" placeholder="Broadcast cepat ke chat game via /say..." autocomplete="off" />
+            <button type="submit" class="btn btn-primary btn-sm dash-online-only">Broadcast</button>
+          </form>
+        </div>
+      </section>
+
+      <section id="tab-console" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <h2>Live Console</h2>
+            <div id="console-quick-actions" class="quick-actions hidden">
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd" data-cmd="time set day">Set Day</button>
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd" data-cmd="time set night">Set Night</button>
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd" data-cmd="weather clear">Clear Weather</button>
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd" data-cmd="save-all">Save All</button>
+              <button type="button" class="btn btn-sm btn-ghost quick-cmd" data-cmd="list">List Players</button>
+            </div>
+          </div>
+          <pre id="console-output" class="console-box"></pre>
+          <form id="command-form" class="console-input-row hidden">
+            <span class="prompt-prefix">&gt;</span>
+            <input id="command-input" type="text" placeholder="Kirim RCON command (mis. /time set day)..." autocomplete="off" />
+            <button type="submit" class="btn btn-primary">Send</button>
+          </form>
+          <form id="say-form" class="broadcast-row hidden">
+            <input id="say-input" type="text" placeholder="Broadcast cepat via /say..." autocomplete="off" />
+            <button type="submit" class="btn btn-ghost">Broadcast</button>
+          </form>
+        </div>
+      </section>
+
+      <section id="tab-players" class="tab-panel hidden">
+        <div class="players-grid">
+          <div class="card card-span-full">
+            <div class="card-header">
+              <h2>Online Players &amp; Quick Controls</h2>
+              <button id="btn-refresh-players" class="btn btn-sm btn-ghost">Refresh</button>
+            </div>
+            <ul id="online-list" class="entity-list"></ul>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Whitelist (Opsional)</h2>
+              <span id="players-whitelist-badge" class="badge badge-offline">Whitelist Off</span>
+            </div>
+            <form id="whitelist-form" class="inline-form">
+              <input id="whitelist-input" type="text" placeholder="Minecraft username" pattern="[A-Za-z0-9_]{3,16}" required />
+              <button type="submit" class="btn btn-primary btn-sm">Add</button>
+            </form>
+            <ul id="whitelist-list" class="entity-list"></ul>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Operators (OP)</h2>
+            </div>
+            <form id="op-form" class="inline-form">
+              <input id="op-input" type="text" placeholder="Minecraft username" pattern="[A-Za-z0-9_]{3,16}" required />
+              <button type="submit" class="btn btn-primary btn-sm">Add OP</button>
+            </form>
+            <ul id="ops-list" class="entity-list"></ul>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Banned Players</h2>
+            </div>
+            <form id="ban-form" class="inline-form">
+              <input id="ban-username-input" type="text" placeholder="Username" pattern="[A-Za-z0-9_]{3,16}" required />
+              <input id="ban-reason-input" type="text" placeholder="Alasan (opsional)" maxlength="100" />
+              <button type="submit" class="btn btn-danger btn-sm">Ban</button>
+            </form>
+            <ul id="banned-list" class="entity-list"></ul>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-config" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <h2>Server Config</h2>
+            <div class="quick-actions">
+              <button type="button" id="cfg-raw" class="btn btn-sm btn-ghost">Edit server.properties</button>
+              <button type="button" id="cfg-refresh" class="btn btn-sm btn-ghost">Refresh</button>
+            </div>
+          </div>
+          <input id="cfg-search" class="full-width" type="search" placeholder="Cari setting, misalnya pvp atau jarak pandang" aria-label="Cari setting" />
+          <div id="cfg-groups" class="cfg-groups"></div>
+          <p id="cfg-offline" class="notice hidden">Server sedang mati. Setting yang redup hanya bisa diubah saat server menyala.</p>
+          <p id="cfg-loading" class="muted hidden" role="status">Membaca setting dari server...</p>
+          <div id="cfg-list"></div>
+          <div id="cfg-savebar" class="cfg-savebar hidden">
+            <span id="cfg-savebar-text" role="status"></span>
+            <div class="quick-actions">
+              <button type="button" id="cfg-discard" class="btn btn-ghost">Batalkan</button>
+              <button type="button" id="cfg-save" class="btn btn-primary">Simpan</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-backups" class="tab-panel hidden">
+        <div class="card" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <div>
+              <h2>Backup World (Manual &amp; Auto Mingguan)</h2>
+              <p class="muted small">Disimpan ke <code>/backups</code> (terpisah dari folder world). Auto-retention menghapus arsip paling lama otomatis.</p>
+            </div>
+            <div class="quick-actions">
+              <button id="btn-create-backup-gdrive" type="button" class="btn btn-success hidden">Backup ke Drive</button>
+              <button id="btn-create-backup" type="button" class="btn btn-primary">Buat Backup Sekarang</button>
+            </div>
+          </div>
+
+          <form id="backup-settings-form" class="config-grid">
+            <label class="checkbox-label">
+              <span>Auto Backup Mingguan (WIB)</span>
+              <select name="enabled">
+                <option value="true">Aktif</option>
+                <option value="false">Nonaktif</option>
+              </select>
+            </label>
+            <label>
+              <span>Hari (WIB)</span>
+              <select name="dayOfWeek">
+                <option value="0">Minggu</option>
+                <option value="1">Senin</option>
+                <option value="2">Selasa</option>
+                <option value="3">Rabu</option>
+                <option value="4">Kamis</option>
+                <option value="5">Jumat</option>
+                <option value="6">Sabtu</option>
+              </select>
+            </label>
+            <label>
+              <span>Jam (WIB, 0–23)</span>
+              <input name="hour" type="number" min="0" max="23" required />
+            </label>
+            <label>
+              <span>Menit (0–59)</span>
+              <input name="minute" type="number" min="0" max="59" required />
+            </label>
+            <label>
+              <span>Max Simpan Backup (1–10, di luar 3 backup pengaman)</span>
+              <input name="maxBackups" type="number" min="1" max="10" required />
+            </label>
+            <div class="config-actions">
+              <button type="submit" class="btn btn-ghost">Simpan Jadwal</button>
+            </div>
+          </form>
+          <p id="backup-schedule-status" class="muted small"></p>
+        </div>
+
+        <div id="gdrive-card" class="card gdrive-card" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <div>
+              <h2>Cloud Backup (Google Drive)</h2>
+              <p class="muted small">Hubungkan akun Google Drive pilihan Anda (scope aman <code>drive.file</code> — panel hanya bisa melihat folder <code>MC-Panel-Backups</code>).</p>
+            </div>
+            <a id="btn-gdrive-connect" class="btn btn-sm btn-primary" href="#">+ Hubungkan Akun Google Drive</a>
+          </div>
+          <p id="gdrive-unconfigured-notice" class="notice hidden">
+            Google Drive OAuth belum dikonfigurasi di server. Set <code>GOOGLE_CLIENT_ID</code> dan <code>GOOGLE_CLIENT_SECRET</code> di <code>.env</code> server dengan Redirect URI: <code id="gdrive-redirect-uri">https://panel.example.com/api/gdrive/callback</code>.
+          </p>
+          <div id="gdrive-accounts-list" class="stack-list"></div>
+          <form id="gdrive-settings-form" class="config-grid gdrive-settings-grid hidden">
+            <label>
+              <span>Akun Drive Tujuan</span>
+              <select name="gdriveAccountId"></select>
+            </label>
+            <label>
+              <span>Auto-Upload Mingguan</span>
+              <select name="autoUploadGdrive">
+                <option value="false">Nonaktif</option>
+                <option value="true">Aktif</option>
+              </select>
+            </label>
+            <label>
+              <span>Penyimpanan Lokal HPC</span>
+              <select name="deleteLocalAfterUpload">
+                <option value="false">Simpan Keduanya (HPC + Drive)</option>
+                <option value="true">Hapus Lokal Setelah Upload (Hemat Disk)</option>
+              </select>
+            </label>
+            <label>
+              <span>Max Backup di Drive (1–20)</span>
+              <input name="maxGdriveBackups" type="number" min="1" max="20" required />
+            </label>
+            <div class="config-actions gdrive-settings-footer">
+              <span class="muted xsmall">Arsip diverifikasi MD5 otomatis sebelum menghapus salinan lokal.</span>
+              <button type="submit" class="btn btn-ghost gdrive-save-btn">Simpan Pengaturan Drive</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Daftar Arsip Backup</h2>
+            <button id="btn-refresh-backups" class="btn btn-sm btn-ghost">Refresh</button>
+          </div>
+          <div id="backup-list" class="stack-list"></div>
+        </div>
+      </section>
+
+      <section id="tab-files" class="tab-panel hidden">
+        <div id="fm-card" class="card hidden" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <h2>File Manager</h2>
+            <div class="quick-actions">
+              <button type="button" id="fm-open-trash" class="btn btn-sm btn-ghost">Sampah</button>
+              <button type="button" id="fm-reload" class="btn btn-sm btn-ghost">Refresh</button>
+            </div>
+          </div>
+          <div class="quick-actions fm-shortcuts">
+            <span class="muted small">Pintasan:</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-fm-go="mods">mods</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-fm-go="world">world</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-fm-go="world/datapacks">datapacks</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-fm-go="config">config</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-fm-go="logs">logs</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-fm-edit="server.properties">server.properties</button>
+          </div>
+          <div class="fm-bar">
+            <nav id="fm-crumbs" class="fm-crumbs" aria-label="Lokasi folder"></nav>
+            <input id="fm-search" type="search" placeholder="Cari nama file" aria-label="Cari nama file" />
+          </div>
+          <p id="fm-notice" class="notice hidden"></p>
+          <div id="fm-clipboard" class="fm-strip hidden">
+            <span id="fm-clipboard-text"></span>
+            <button type="button" id="fm-paste" class="btn btn-sm btn-primary">Tempel di sini</button>
+            <button type="button" id="fm-paste-cancel" class="btn btn-sm btn-ghost">Batal</button>
+          </div>
+          <div id="fm-actions" class="quick-actions">
+            <button type="button" id="fm-upload-files" class="btn btn-sm btn-primary">Upload file</button>
+            <button type="button" id="fm-upload-folder" class="btn btn-sm btn-ghost">Upload folder</button>
+            <button type="button" id="fm-new-folder" class="btn btn-sm btn-ghost">Folder baru</button>
+            <button type="button" id="fm-new-file" class="btn btn-sm btn-ghost">File baru</button>
+          </div>
+          <div id="fm-selection" class="quick-actions hidden">
+            <strong id="fm-selection-count" class="small"></strong>
+            <button type="button" id="fm-sel-copy" class="btn btn-sm btn-ghost">Salin</button>
+            <button type="button" id="fm-sel-move" class="btn btn-sm btn-ghost">Pindahkan</button>
+            <button type="button" id="fm-sel-delete" class="btn btn-sm btn-danger">Hapus</button>
+            <button type="button" id="fm-sel-clear" class="btn btn-sm btn-ghost">Batal pilih</button>
+          </div>
+          <div id="fm-trash-actions" class="quick-actions hidden">
+            <button type="button" id="fm-leave-trash" class="btn btn-sm btn-ghost">Kembali ke file</button>
+            <button type="button" id="fm-empty-trash" class="btn btn-sm btn-danger">Kosongkan Sampah</button>
+          </div>
+          <div id="fm-upload" class="progress-wrap hidden">
+            <div class="progress-track"><div id="fm-upload-bar" class="progress-bar" style="width: 0%;"></div></div>
+            <div class="quick-actions">
+              <span id="fm-upload-text" class="muted small" role="status"></span>
+              <button type="button" id="fm-upload-cancel" class="btn btn-sm btn-ghost">Batal</button>
+            </div>
+          </div>
+          <div class="fm-table">
+            <div id="fm-head" class="fm-row fm-head muted small">
+              <input id="fm-select-all" type="checkbox" aria-label="Pilih semua" />
+              <span>Nama</span><span class="fm-size">Ukuran</span><span class="fm-date">Diubah</span><span></span>
+            </div>
+            <div id="fm-list"></div>
+          </div>
+          <input id="fm-input-files" type="file" multiple hidden />
+          <input id="fm-input-folder" type="file" webkitdirectory hidden />
+        </div>
+
+        <div id="files-shortcuts">
+        <div class="players-grid" style="margin-bottom: 14px;">
+          <div class="card">
+            <div class="card-header">
+              <h2>Upload World Lama (Chunked)</h2>
+            </div>
+            <p class="muted small">
+              Unggah file <code>.zip</code> atau <code>.tar.gz</code> ukuran besar (otomatis dipecah <strong>20 MB/chunk</strong> agar aman dari batas 100 MB Cloudflare). Server akan dimatikan bersih, 1 backup pengaman dibuat ke <code>/backups</code>, lalu <code>/mc-data/world</code> diganti otomatis.
+            </p>
+            <div class="inline-form" style="margin-top: 10px;">
+              <input id="world-upload-file" type="file" accept=".zip,.tar.gz,.tgz" />
+              <button type="button" id="btn-upload-world" class="btn btn-primary btn-sm">Upload &amp; Pasang</button>
+              <button type="button" id="btn-cancel-world-upload" class="btn btn-danger btn-sm hidden">Batal</button>
+            </div>
+            <div id="world-upload-progress-wrap" class="progress-wrap hidden">
+              <div class="progress-track">
+                <div id="world-upload-progress-bar" class="progress-bar" style="width: 0%;"></div>
+              </div>
+              <span id="world-upload-status" class="muted xsmall">Menyiapkan upload...</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Reset / Buat World Baru</h2>
+            </div>
+            <p class="muted small">
+              Menghentikan <code>mc-server</code>, membuat 1 backup pengaman world lama ke <code>/backups</code>, lalu menghapus <code>/mc-data/world</code> agar dunia baru ter-generate saat Start berikutnya.
+            </p>
+            <div class="config-grid" style="margin-top: 10px;">
+              <label>
+                <span>Level Seed Baru (opsional)</span>
+                <input id="reset-world-seed" type="text" maxlength="100" placeholder="Kosongkan untuk seed acak" />
+              </label>
+            </div>
+            <div class="config-actions">
+              <button type="button" id="btn-reset-world" class="btn btn-danger btn-sm">Reset World</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <div>
+              <h2>Mods Manager (<code>/mc-data/mods/</code>)</h2>
+              <p class="muted small">Hanya menerima file <code>.jar</code>. Perubahan mod memerlukan <strong>Restart</strong> <code>mc-server</code>.</p>
+            </div>
+            <button type="button" id="btn-refresh-mods" class="btn btn-sm btn-ghost">Refresh</button>
+          </div>
+          <div class="inline-form">
+            <input id="mod-upload-file" type="file" accept=".jar" />
+            <button type="button" id="btn-upload-mod" class="btn btn-primary btn-sm">Upload Mod .jar</button>
+          </div>
+          <div id="mods-list" class="stack-list"></div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">Edit Cepat Config Server</h2>
+          <p class="muted small">File config server NeoForge 1.21.1 (Voice Chat, NeoForge, Supplementaries, Waystones, Better Combat, Spark). Penulisan dicek dulu sebelum disimpan.</p>
+          <div id="quick-configs" class="quick-actions"></div>
+        </div>
+        </div>
+      </section>
+
+      <section id="tab-modpack" class="tab-panel hidden">
+        <div id="tab-modpack-slot"></div>
+      </section>
+
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <div id="fm-menu" class="fm-menu hidden"></div>
+
+  <dialog id="ask-dialog" class="ask-dialog">
+    <form method="dialog">
+      <h2 id="ask-title"></h2>
+      <p id="ask-text"></p>
+      <input id="ask-input" type="text" autocomplete="off" aria-labelledby="ask-title" />
+      <div class="quick-actions ask-actions">
+        <button type="button" id="ask-cancel" class="btn btn-ghost"></button>
+        <button type="submit" id="ask-confirm" class="btn" value="yes"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="editor-dialog" class="editor-dialog" aria-labelledby="editor-title">
+    <header class="editor-head">
+      <div class="editor-name">
+        <strong id="editor-title"></strong>
+        <span id="editor-dirty" class="badge badge-warn hidden">Belum disimpan</span>
+        <span id="editor-note" class="muted small"></span>
+      </div>
+      <div class="quick-actions">
+        <button type="button" id="editor-save" class="btn btn-primary">Simpan</button>
+        <button type="button" id="editor-close" class="btn btn-ghost">Tutup</button>
+      </div>
+    </header>
+    <p id="editor-error" class="error-text hidden" role="alert"></p>
+    <div id="editor-body" class="editor-body"></div>
+  </dialog>
+
+  <dialog id="server-dialog" class="ask-dialog server-dialog" aria-labelledby="server-dialog-title">
+    <form id="server-form">
+      <h2 id="server-dialog-title">Tambah server</h2>
+      <p class="muted small">Server harus sudah berjalan sebagai container Docker (itzg/minecraft-server), dan folder datanya terpasang di container panel.</p>
+      <div class="config-grid">
+        <label><span>ID (huruf kecil, angka, -)</span><input name="id" pattern="[a-z0-9][a-z0-9\-]{1,30}" required /></label>
+        <label><span>Nama</span><input name="name" maxlength="60" required /></label>
+        <label><span>Versi (yang ditampilkan)</span><input name="versionLabel" maxlength="60" placeholder="Paper 1.21.4" /></label>
+        <label><span>Nama container Docker</span><input name="container" required /></label>
+        <label><span>Folder data di container panel</span><input name="dataDir" placeholder="/servers/survival" required /></label>
+        <label><span>Alamat publik</span><input name="publicAddress" placeholder="play.contoh.com" /></label>
+        <label><span>Alamat LAN</span><input name="lanAddress" placeholder="192.168.1.10:25566" /></label>
+        <label><span>Host status</span><input name="slpHost" placeholder="sama dengan container" /></label>
+        <label><span>Port status</span><input name="slpPort" type="number" min="1" max="65535" placeholder="25565" /></label>
+        <label><span>Host RCON</span><input name="rconHost" placeholder="sama dengan container" /></label>
+        <label><span>Port RCON</span><input name="rconPort" type="number" min="1" max="65535" placeholder="25575" /></label>
+        <label class="checkbox-row"><input name="showModpack" type="checkbox" /> <span>Tampilkan tab Join &amp; Modpack</span></label>
+      </div>
+      <p id="server-form-error" class="error-text hidden" role="alert"></p>
+      <div class="quick-actions ask-actions">
+        <button type="button" id="server-delete" class="btn btn-danger hidden">Hapus dari panel</button>
+        <button type="button" id="server-cancel" class="btn btn-ghost">Batal</button>
+        <button type="submit" class="btn btn-primary">Simpan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/vendor/editor.js?v=1" defer></script>
+  <script src="/app.js?v=13" defer></script>
+  <script src="/metrics.js?v=1" defer></script>
+  <script src="/files.js?v=10" defer></script>
+  <script src="/settings.js?v=10" defer></script>
+  <script src="/servers.js?v=11" defer></script>
+</body>
+</html>
