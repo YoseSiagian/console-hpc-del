@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Game Panel</title>
-  <link rel="stylesheet" href="/styles.css?v=12" />
+  <link rel="stylesheet" href="/styles.css?v=13" />
 </head>
 <body>
   <div id="login-view" class="login-wrapper">
@@ -450,7 +450,10 @@
               <h2>Backup World (Manual &amp; Auto Mingguan)</h2>
               <p class="muted small">Disimpan ke <code>/backups</code> (terpisah dari folder world). Auto-retention menghapus arsip paling lama otomatis.</p>
             </div>
-            <button id="btn-create-backup" class="btn btn-primary">Buat Backup Sekarang</button>
+            <div class="quick-actions">
+              <button id="btn-create-backup-gdrive" type="button" class="btn btn-success hidden">Backup ke Drive</button>
+              <button id="btn-create-backup" type="button" class="btn btn-primary">Buat Backup Sekarang</button>
+            </div>
           </div>
 
           <form id="backup-settings-form" class="config-grid">
@@ -490,6 +493,47 @@
             </div>
           </form>
           <p id="backup-schedule-status" class="muted small"></p>
+        </div>
+
+        <div id="gdrive-card" class="card gdrive-card" style="margin-bottom: 14px;">
+          <div class="card-header">
+            <div>
+              <h2>Cloud Backup (Google Drive)</h2>
+              <p class="muted small">Hubungkan akun Google Drive pilihan Anda (scope aman <code>drive.file</code> — panel hanya bisa melihat folder <code>MC-Panel-Backups</code>).</p>
+            </div>
+            <a id="btn-gdrive-connect" class="btn btn-sm btn-primary" href="#">+ Hubungkan Akun Google Drive</a>
+          </div>
+          <p id="gdrive-unconfigured-notice" class="notice hidden">
+            Google Drive OAuth belum dikonfigurasi di server. Set <code>GOOGLE_CLIENT_ID</code> dan <code>GOOGLE_CLIENT_SECRET</code> di <code>.env</code> server dengan Redirect URI: <code id="gdrive-redirect-uri">https://mc-panel.ifs21009.fun/api/gdrive/callback</code>.
+          </p>
+          <div id="gdrive-accounts-list" class="stack-list" style="margin-bottom: 12px;"></div>
+          <form id="gdrive-settings-form" class="config-grid hidden">
+            <label>
+              <span>Akun Google Drive Tujuan</span>
+              <select name="gdriveAccountId"></select>
+            </label>
+            <label>
+              <span>Auto-Upload Backup Mingguan ke Drive</span>
+              <select name="autoUploadGdrive">
+                <option value="false">Nonaktif</option>
+                <option value="true">Aktif</option>
+              </select>
+            </label>
+            <label>
+              <span>Hapus File Lokal HPC Setelah Masuk Drive (Hemat Disk)</span>
+              <select name="deleteLocalAfterUpload">
+                <option value="false">Simpan Keduanya (HPC + Drive)</option>
+                <option value="true">Hapus Lokal Setelah MD5 Cocok</option>
+              </select>
+            </label>
+            <label>
+              <span>Max Simpan Backup di Drive (1–20)</span>
+              <input name="maxGdriveBackups" type="number" min="1" max="20" required />
+            </label>
+            <div class="config-actions">
+              <button type="submit" class="btn btn-ghost">Simpan Pengaturan Drive</button>
+            </div>
+          </form>
         </div>
 
         <div class="card">
@@ -694,7 +738,7 @@
   </dialog>
 
   <script src="/vendor/editor.js?v=1" defer></script>
-  <script src="/app.js?v=12" defer></script>
+  <script src="/app.js?v=13" defer></script>
   <script src="/metrics.js?v=1" defer></script>
   <script src="/files.js?v=10" defer></script>
   <script src="/settings.js?v=10" defer></script>

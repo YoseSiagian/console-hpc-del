@@ -13,6 +13,7 @@ const { createAuth, createProxyTrust, hashPassword } = require("./auth");
 const { MC_CONTAINER } = require("./dockerService");
 const { createServerRegistry } = require("./serverRegistry");
 const { createJobService } = require("./jobService");
+const { createGdriveService } = require("./gdriveService");
 const { MAX_EDIT_BYTES } = require("./fileManagerService");
 const { GROUPS, PROPERTIES, GAMERULES } = require("./settingsCatalog");
 
@@ -99,10 +100,22 @@ function createApp(deps = {}) {
       isTrustedProxy,
     });
 
+  const publicPanelUrl = (process.env.PANEL_PUBLIC_URL || "https://mc-panel.ifs21009.fun").replace(/\/+$/, "");
+  const gdriveService =
+    deps.gdriveService ||
+    createGdriveService({
+      db,
+      clientId: process.env.GOOGLE_CLIENT_ID || "",
+      clientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
+      redirectUri: process.env.GDRIVE_REDIRECT_URI || `${publicPanelUrl}/api/gdrive/callback`,
+      tokenKey: process.env.GDRIVE_TOKEN_KEY || process.env.PANEL_SESSION_SECRET || "mc-panel-ephemeral-gdrive-key",
+    });
+
   const docker = new Docker({ socketPath: process.env.DOCKER_SOCKET || "/var/run/docker.sock" });
   const registry = createServerRegistry({
     db,
     docker,
+    gdriveService,
     panelDataDir,
     backupsRoot: backupsDir,
     allowedRoots: (process.env.PANEL_SERVER_ROOTS || `${mcDataDir},/servers`).split(",").filter(Boolean),
@@ -1122,6 +1135,88 @@ function createApp(deps = {}) {
     }
   );
 
+  function assertGdriveAccountAccess(user, accountId) {
+    const id = Number(accountId);
+    if (!Number.isInteger(id) || id <= 0) {
+      const err = new Error("Invalid Google Drive account id");
+      err.statusCode = 400;
+      throw err;
+    }
+    const account = db.getGdriveAccountById(id);
+    if (!account) {
+      const err = new Error("Google Drive account not found");
+      err.statusCode = 404;
+      throw err;
+    }
+    if (user.role !== "admin" && account.userId !== user.id) {
+      const err = new Error("You cannot use another user's Google Drive account");
+      err.statusCode = 403;
+      throw err;
+    }
+    return account;
+  }
+
+  // Google Drive OAuth & connected accounts (per user, backup_manage permission)
+  app.get(
+    "/api/gdrive/status",
+    requireAuth,
+    auth.requirePermission("backup_manage"),
+    (req, res) => {
+      res.json({
+        ...gdriveService.getPublicConfig(),
+        accounts: db.listGdriveAccountsForUser(req.user.id),
+      });
+    }
+  );
+
+  app.get(
+    "/api/gdrive/connect",
+    requireAuth,
+    auth.requirePermission("backup_manage"),
+    asyncRoute(async (req, res) => {
+      const authUrl = gdriveService.buildAuthUrl({ userId: req.user.id, serverId: req.srv.id });
+      res.redirect(authUrl);
+    })
+  );
+
+  app.get(
+    "/api/gdrive/callback",
+    asyncRoute(async (req, res) => {
+      const user = auth.getSessionFromRequest(req);
+      if (!user) {
+        return res.redirect("/?gdrive_error=session");
+      }
+      if (req.query.error) {
+        const msg = String(req.query.error).slice(0, 80);
+        return res.redirect(`/?gdrive_error=${encodeURIComponent(msg)}#servers`);
+      }
+      try {
+        const { serverId } = await gdriveService.handleOAuthCallback({
+          code: req.query.code,
+          state: req.query.state,
+          expectedUserId: user.id,
+        });
+        return res.redirect(`/?gdrive=connected#s/${encodeURIComponent(serverId)}/backups`);
+      } catch (err) {
+        const msg = String(err.message || "callback_failed").slice(0, 120);
+        return res.redirect(`/?gdrive_error=${encodeURIComponent(msg)}#servers`);
+      }
+    })
+  );
+
+  app.delete(
+    "/api/gdrive/accounts/:id",
+    requireAuth,
+    auth.requirePermission("backup_manage"),
+    (req, res) => {
+      const result = db.deleteGdriveAccount(req.params.id, {
+        userId: req.user.id,
+        isAdmin: req.user.role === "admin",
+      });
+      res.json({ ok: true, ...result });
+    }
+  );
+
   // Backups & weekly schedule (backup_manage)
   app.get(
     "/api/backups/settings",
@@ -1137,7 +1232,11 @@ function createApp(deps = {}) {
     requireAuth,
     auth.requirePermission("backup_manage"),
     asyncRoute(async (req, res) => {
-      const { maxBackups } = req.srv.backupService.validateSettings(req.body);
+      const validated = req.srv.backupService.validateSettings(req.body);
+      if (validated.gdriveAccountId) {
+        assertGdriveAccountAccess(req.user, validated.gdriveAccountId);
+      }
+      const { maxBackups } = validated;
       const wouldDelete =
         maxBackups === undefined ? [] : req.srv.backupService.previewRetention(maxBackups);
       if (wouldDelete.length > 0 && req.body.confirmPrune !== true) {
@@ -1146,7 +1245,7 @@ function createApp(deps = {}) {
           wouldDelete,
         });
       }
-      const settings = req.srv.backupService.updateSettings(req.body);
+      const settings = req.srv.backupService.updateSettings(validated);
       const pruned = await req.srv.backupService.enforceRetention();
       return res.json({ ok: true, settings, pruned });
     })
@@ -1169,11 +1268,43 @@ function createApp(deps = {}) {
     "/api/backups",
     requireAuth,
     auth.requirePermission("backup_manage"),
-    asyncRoute((req, res) =>
-      runLongTask(req, res, "backup", (onStep) =>
-        req.srv.backupService.createBackup({ type: "manual", createdBy: req.user.username, onStep })
-      )
-    )
+    asyncRoute((req, res) => {
+      const uploadToGdriveAccountId = req.body?.uploadToGdriveAccountId
+        ? Number(req.body.uploadToGdriveAccountId)
+        : null;
+      if (uploadToGdriveAccountId) {
+        assertGdriveAccountAccess(req.user, uploadToGdriveAccountId);
+      }
+      return runLongTask(req, res, "backup", (onStep) =>
+        req.srv.backupService.createBackup({
+          type: "manual",
+          createdBy: req.user.username,
+          onStep,
+          uploadToGdriveAccountId,
+          deleteLocal: req.body?.deleteLocal === true,
+        })
+      );
+    })
+  );
+
+  app.post(
+    "/api/backups/:id/upload-gdrive",
+    requireAuth,
+    auth.requirePermission("backup_manage"),
+    asyncRoute((req, res) => {
+      const settings = req.srv.backupService.getSettings();
+      const accountId = req.body?.accountId || settings.gdriveAccountId;
+      assertGdriveAccountAccess(req.user, accountId);
+      const deleteLocal =
+        req.body?.deleteLocal !== undefined ? req.body.deleteLocal === true : settings.deleteLocalAfterUpload;
+      return runLongTask(req, res, "gdrive-upload", (onStep) =>
+        req.srv.backupService.uploadBackupToDrive(req.params.id, {
+          accountId: Number(accountId),
+          deleteLocal,
+          onStep,
+        })
+      );
+    })
   );
 
   app.get(

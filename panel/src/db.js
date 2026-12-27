@@ -100,6 +100,10 @@ function mapSettings(row) {
     lastAttemptAt: row.last_attempt_at || null,
     lastSuccessAt: row.last_success_at || null,
     lastError: row.last_error || null,
+    gdriveAccountId: row.gdrive_account_id ? Number(row.gdrive_account_id) : null,
+    autoUploadGdrive: Boolean(row.auto_upload_gdrive),
+    deleteLocalAfterUpload: Boolean(row.delete_local_after_upload),
+    maxGdriveBackups: Number(row.max_gdrive_backups || 5),
   };
 }
 
@@ -132,7 +136,27 @@ function mapBackup(row) {
     sizeBytes: Number(row.size_bytes),
     createdAt: String(row.created_at),
     createdBy: String(row.created_by),
+    storage: String(row.storage || "local"),
+    gdriveFileId: row.gdrive_file_id ? String(row.gdrive_file_id) : null,
+    gdriveAccountId: row.gdrive_account_id ? Number(row.gdrive_account_id) : null,
+    gdriveWebUrl: row.gdrive_web_url ? String(row.gdrive_web_url) : null,
+    gdriveEmail: row.gdrive_email ? String(row.gdrive_email) : null,
   };
+}
+
+function mapGdriveAccount(row, { includeSecret = false } = {}) {
+  if (!row) return null;
+  const pub = {
+    id: Number(row.id),
+    userId: Number(row.user_id),
+    email: String(row.email),
+    rootFolderId: row.root_folder_id ? String(row.root_folder_id) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    lastError: row.last_error ? String(row.last_error) : null,
+  };
+  if (includeSecret) pub.refreshTokenEnc = String(row.refresh_token_enc);
+  return pub;
 }
 
 function createPanelDb(panelDataDir = "/panel-data") {
@@ -249,6 +273,33 @@ function createPanelDb(panelDataDir = "/panel-data") {
         FROM backup_settings WHERE id = 1;
     `);
   }
+
+  // Google Drive per-user connected accounts & backup cloud metadata.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS gdrive_accounts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      email TEXT NOT NULL,
+      refresh_token_enc TEXT NOT NULL,
+      root_folder_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      last_error TEXT,
+      UNIQUE(user_id, email)
+    );
+  `);
+  const sbsCols = new Set(db.prepare("PRAGMA table_info(server_backup_settings)").all().map((c) => c.name));
+  if (!sbsCols.has("gdrive_account_id")) db.exec("ALTER TABLE server_backup_settings ADD COLUMN gdrive_account_id INTEGER");
+  if (!sbsCols.has("auto_upload_gdrive")) db.exec("ALTER TABLE server_backup_settings ADD COLUMN auto_upload_gdrive INTEGER NOT NULL DEFAULT 0");
+  if (!sbsCols.has("delete_local_after_upload")) db.exec("ALTER TABLE server_backup_settings ADD COLUMN delete_local_after_upload INTEGER NOT NULL DEFAULT 0");
+  if (!sbsCols.has("max_gdrive_backups")) db.exec("ALTER TABLE server_backup_settings ADD COLUMN max_gdrive_backups INTEGER NOT NULL DEFAULT 5");
+
+  const bkpCols = new Set(db.prepare("PRAGMA table_info(backups)").all().map((c) => c.name));
+  if (!bkpCols.has("storage")) db.exec("ALTER TABLE backups ADD COLUMN storage TEXT NOT NULL DEFAULT 'local'");
+  if (!bkpCols.has("gdrive_file_id")) db.exec("ALTER TABLE backups ADD COLUMN gdrive_file_id TEXT");
+  if (!bkpCols.has("gdrive_account_id")) db.exec("ALTER TABLE backups ADD COLUMN gdrive_account_id INTEGER");
+  if (!bkpCols.has("gdrive_web_url")) db.exec("ALTER TABLE backups ADD COLUMN gdrive_web_url TEXT");
+  if (!bkpCols.has("gdrive_email")) db.exec("ALTER TABLE backups ADD COLUMN gdrive_email TEXT");
 
   const userServerRows = (userId) =>
     db.prepare("SELECT server_id, permissions_json FROM user_servers WHERE user_id = ?").all(Number(userId));
@@ -439,13 +490,41 @@ function createPanelDb(panelDataDir = "/panel-data") {
       return mapSettings(db.prepare("SELECT * FROM server_backup_settings WHERE server_id = ?").get(sid));
     }
 
-    function updateBackupSettings({ enabled, dayOfWeek, hour, minute, maxBackups }) {
+    function updateBackupSettings({
+      enabled,
+      dayOfWeek,
+      hour,
+      minute,
+      maxBackups,
+      gdriveAccountId,
+      autoUploadGdrive,
+      deleteLocalAfterUpload,
+      maxGdriveBackups,
+    }) {
       const current = getBackupSettings();
       const nextEnabled = enabled !== undefined ? (enabled ? 1 : 0) : current.enabled ? 1 : 0;
       const nextDay = dayOfWeek !== undefined ? Number(dayOfWeek) : current.dayOfWeek;
       const nextHour = hour !== undefined ? Number(hour) : current.hour;
       const nextMinute = minute !== undefined ? Number(minute) : current.minute;
       const nextMax = maxBackups !== undefined ? Number(maxBackups) : current.maxBackups;
+      const nextGdriveAccountId =
+        gdriveAccountId !== undefined
+          ? gdriveAccountId === null || gdriveAccountId === ""
+            ? null
+            : Number(gdriveAccountId)
+          : current.gdriveAccountId;
+      const nextAutoUpload =
+        autoUploadGdrive !== undefined ? (autoUploadGdrive ? 1 : 0) : current.autoUploadGdrive ? 1 : 0;
+      const nextDeleteLocal =
+        deleteLocalAfterUpload !== undefined
+          ? deleteLocalAfterUpload
+            ? 1
+            : 0
+          : current.deleteLocalAfterUpload
+          ? 1
+          : 0;
+      const nextMaxGdrive =
+        maxGdriveBackups !== undefined ? Number(maxGdriveBackups) : current.maxGdriveBackups;
 
       const scheduleChanged =
         Boolean(nextEnabled) !== current.enabled ||
@@ -455,7 +534,8 @@ function createPanelDb(panelDataDir = "/panel-data") {
 
       db.prepare(
         `UPDATE server_backup_settings
-         SET enabled = ?, day_of_week = ?, hour = ?, minute = ?, max_backups = ?, schedule_set_at = ?
+         SET enabled = ?, day_of_week = ?, hour = ?, minute = ?, max_backups = ?, schedule_set_at = ?,
+             gdrive_account_id = ?, auto_upload_gdrive = ?, delete_local_after_upload = ?, max_gdrive_backups = ?
          WHERE server_id = ?`
       ).run(
         nextEnabled,
@@ -464,6 +544,10 @@ function createPanelDb(panelDataDir = "/panel-data") {
         nextMinute,
         nextMax,
         scheduleChanged ? new Date().toISOString() : current.scheduleSetAt,
+        nextGdriveAccountId,
+        nextAutoUpload,
+        nextDeleteLocal,
+        nextMaxGdrive,
         sid
       );
       return getBackupSettings();
@@ -508,6 +592,23 @@ function createPanelDb(panelDataDir = "/panel-data") {
       return getBackupById(info.lastInsertRowid);
     }
 
+    function updateBackupCloud(id, { storage, gdriveFileId, gdriveAccountId, gdriveWebUrl, gdriveEmail }) {
+      db.prepare(
+        `UPDATE backups
+         SET storage = ?, gdrive_file_id = ?, gdrive_account_id = ?, gdrive_web_url = ?, gdrive_email = ?
+         WHERE id = ? AND server_id = ?`
+      ).run(
+        storage || "local",
+        gdriveFileId ?? null,
+        gdriveAccountId ?? null,
+        gdriveWebUrl ?? null,
+        gdriveEmail ?? null,
+        Number(id),
+        sid
+      );
+      return getBackupById(id);
+    }
+
     function deleteBackupById(id) {
       return db.prepare("DELETE FROM backups WHERE id = ? AND server_id = ?").run(Number(id), sid).changes > 0;
     }
@@ -521,8 +622,90 @@ function createPanelDb(panelDataDir = "/panel-data") {
       listBackups,
       getBackupById,
       insertBackup,
+      updateBackupCloud,
       deleteBackupById,
     };
+  }
+
+  function listGdriveAccountsForUser(userId) {
+    return db
+      .prepare("SELECT * FROM gdrive_accounts WHERE user_id = ? ORDER BY id ASC")
+      .all(Number(userId))
+      .map((r) => mapGdriveAccount(r, { includeSecret: false }));
+  }
+
+  function listAllGdriveAccounts() {
+    return db
+      .prepare("SELECT * FROM gdrive_accounts ORDER BY id ASC")
+      .all()
+      .map((r) => mapGdriveAccount(r, { includeSecret: false }));
+  }
+
+  function getGdriveAccountById(id) {
+    const row = db.prepare("SELECT * FROM gdrive_accounts WHERE id = ?").get(Number(id));
+    return mapGdriveAccount(row, { includeSecret: true });
+  }
+
+  function getGdriveAccountByUserAndEmail(userId, email) {
+    const row = db
+      .prepare("SELECT * FROM gdrive_accounts WHERE user_id = ? AND lower(email) = lower(?)")
+      .get(Number(userId), String(email || ""));
+    return mapGdriveAccount(row, { includeSecret: true });
+  }
+
+  function upsertGdriveAccount({ userId, email, refreshTokenEnc, rootFolderId = null }) {
+    const now = new Date().toISOString();
+    const existing = getGdriveAccountByUserAndEmail(userId, email);
+    if (existing) {
+      db.prepare(
+        `UPDATE gdrive_accounts
+         SET refresh_token_enc = ?, root_folder_id = COALESCE(?, root_folder_id), updated_at = ?, last_error = NULL
+         WHERE id = ?`
+      ).run(refreshTokenEnc || existing.refreshTokenEnc, rootFolderId, now, existing.id);
+      return mapGdriveAccount(db.prepare("SELECT * FROM gdrive_accounts WHERE id = ?").get(existing.id));
+    }
+    const info = db
+      .prepare(
+        `INSERT INTO gdrive_accounts (user_id, email, refresh_token_enc, root_folder_id, created_at, updated_at, last_error)
+         VALUES (?, ?, ?, ?, ?, ?, NULL)`
+      )
+      .run(Number(userId), String(email), String(refreshTokenEnc), rootFolderId, now, now);
+    return mapGdriveAccount(db.prepare("SELECT * FROM gdrive_accounts WHERE id = ?").get(info.lastInsertRowid));
+  }
+
+  function updateGdriveAccountFolder(id, rootFolderId) {
+    db.prepare("UPDATE gdrive_accounts SET root_folder_id = ?, updated_at = ? WHERE id = ?").run(
+      rootFolderId || null,
+      new Date().toISOString(),
+      Number(id)
+    );
+  }
+
+  function setGdriveAccountError(id, lastError) {
+    db.prepare("UPDATE gdrive_accounts SET last_error = ?, updated_at = ? WHERE id = ?").run(
+      lastError || null,
+      new Date().toISOString(),
+      Number(id)
+    );
+  }
+
+  function deleteGdriveAccount(id, { userId, isAdmin = false } = {}) {
+    const row = getGdriveAccountById(id);
+    if (!row) {
+      const err = new Error("Google Drive account not found");
+      err.statusCode = 404;
+      throw err;
+    }
+    if (!isAdmin && row.userId !== Number(userId)) {
+      const err = new Error("You cannot remove another user's Google Drive account");
+      err.statusCode = 403;
+      throw err;
+    }
+    db.prepare(
+      "UPDATE server_backup_settings SET gdrive_account_id = NULL, auto_upload_gdrive = 0 WHERE gdrive_account_id = ?"
+    ).run(Number(id));
+    db.prepare("DELETE FROM gdrive_accounts WHERE id = ?").run(Number(id));
+    return { deleted: row.email };
   }
 
   function close() {
@@ -546,6 +729,14 @@ function createPanelDb(panelDataDir = "/panel-data") {
     insertServer,
     updateServer,
     deleteServer,
+    listGdriveAccountsForUser,
+    listAllGdriveAccounts,
+    getGdriveAccountById,
+    getGdriveAccountByUserAndEmail,
+    upsertGdriveAccount,
+    updateGdriveAccountFolder,
+    setGdriveAccountError,
+    deleteGdriveAccount,
     // Without a server, backup functions act on "main", as before version 1.3.
     ...backupStore(DEFAULT_SERVER_ID),
     forServer: backupStore,

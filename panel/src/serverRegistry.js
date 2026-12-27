@@ -51,6 +51,7 @@ function matching(value, re, label) {
 function createServerRegistry({
   db,
   docker,
+  gdriveService = null,
   panelDataDir,
   backupsRoot,
   allowedRoots,
@@ -143,6 +144,8 @@ function createServerRegistry({
         db: config.id === DEFAULT_SERVER_ID ? db : db.forServer(config.id),
         dockerService,
         rconService,
+        gdriveService,
+        serverId: config.id,
         mcDataDir: config.dataDir,
         backupsDir: config.id === DEFAULT_SERVER_ID ? backupsRoot : path.join(backupsRoot, config.id),
       });

@@ -35,6 +35,7 @@ const JOB_LABELS = {
   restore: "Restore world",
   "world-upload": "Pemasangan world",
   "world-reset": "Reset world",
+  "gdrive-upload": "Upload backup ke Google Drive",
   "file-copy": "Menyalin file",
   "file-extract": "Mengekstrak arsip",
 };
@@ -48,6 +49,8 @@ let toastTimer = null;
 let lastServerState = "Offline";
 let lastPlayers = [];
 let lastOpsSet = new Set();
+let lastGdriveState = { configured: false, redirectUri: "", accounts: [] };
+let lastBackupSettings = {};
 let activeUploadController = null;
 
 // Permissions are per server: what the account may do on the open server.
@@ -979,11 +982,139 @@ async function refreshPlayers() {
   }
 }
 
+function renderGdriveSection(gdriveData, backupSettings) {
+  lastGdriveState = gdriveData || { configured: false, redirectUri: "", accounts: [] };
+  const accounts = Array.isArray(lastGdriveState.accounts) ? lastGdriveState.accounts : [];
+  const connectBtn = $("#btn-gdrive-connect");
+  const unconfNotice = $("#gdrive-unconfigured-notice");
+  const uriEl = $("#gdrive-redirect-uri");
+  const listEl = $("#gdrive-accounts-list");
+  const form = $("#gdrive-settings-form");
+  const backupDriveBtn = $("#btn-create-backup-gdrive");
+
+  const connectHref = currentServer
+    ? `/api/gdrive/connect?server=${encodeURIComponent(currentServer.id)}`
+    : "#";
+  if (connectBtn) {
+    connectBtn.href = connectHref;
+    connectBtn.classList.toggle("disabled", !lastGdriveState.configured);
+    connectBtn.setAttribute("aria-disabled", String(!lastGdriveState.configured));
+  }
+  if (uriEl && lastGdriveState.redirectUri) {
+    uriEl.textContent = lastGdriveState.redirectUri;
+  }
+  if (unconfNotice) {
+    unconfNotice.classList.toggle("hidden", Boolean(lastGdriveState.configured));
+  }
+
+  if (listEl) {
+    listEl.innerHTML = "";
+    if (accounts.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "stack-row muted small";
+      empty.textContent = lastGdriveState.configured
+        ? "Belum ada akun Google Drive yang terhubung. Klik tombol di atas untuk memilih akun Anda."
+        : "Setelah OAuth dikonfigurasi, setiap user dapat memilih akun Google Drive masing-masing di sini.";
+      listEl.appendChild(empty);
+    } else {
+      for (const acc of accounts) {
+        const row = document.createElement("div");
+        row.className = "stack-row gdrive-account-row";
+
+        const meta = document.createElement("div");
+        meta.className = "stack-row-meta";
+        const titleRow = document.createElement("div");
+        titleRow.className = "brand-row";
+        const title = document.createElement("strong");
+        title.textContent = acc.email;
+        const badge = document.createElement("span");
+        badge.className = `badge ${acc.lastError ? "badge-warn" : "badge-running"}`;
+        badge.textContent = acc.lastError ? "Perlu Login Ulang" : "Terhubung";
+        titleRow.append(title, badge);
+        meta.appendChild(titleRow);
+
+        const sub = document.createElement("span");
+        sub.className = `small ${acc.lastError ? "error-text" : "muted"}`;
+        sub.style.marginBottom = "0";
+        sub.textContent = acc.lastError || `Folder: MC-Panel-Backups/${currentServer?.id || "main"}`;
+        meta.appendChild(sub);
+
+        const actions = document.createElement("div");
+        actions.className = "stack-row-actions";
+        if (lastGdriveState.configured) {
+          const reauth = document.createElement("a");
+          reauth.className = "btn btn-sm btn-ghost";
+          reauth.href = connectHref;
+          reauth.textContent = "Hubungkan Ulang";
+          actions.appendChild(reauth);
+        }
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-sm btn-danger";
+        delBtn.textContent = "Putuskan";
+        delBtn.addEventListener("click", async () => {
+          if (!confirm(`Putuskan akun Google Drive "${acc.email}" dari panel? File backup yang sudah ada di Drive tidak dihapus.`)) return;
+          try {
+            await api(`/api/gdrive/accounts/${encodeURIComponent(acc.id)}`, { method: "DELETE" });
+            showToast(`Akun Google Drive ${acc.email} diputuskan`);
+            refreshBackups();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        actions.appendChild(delBtn);
+
+        row.append(meta, actions);
+        listEl.appendChild(row);
+      }
+    }
+  }
+
+  if (form) {
+    form.classList.toggle("hidden", accounts.length === 0);
+    if (accounts.length > 0) {
+      const sel = form.elements.gdriveAccountId;
+      sel.innerHTML = "";
+      for (const acc of accounts) {
+        const opt = document.createElement("option");
+        opt.value = String(acc.id);
+        opt.textContent = acc.email;
+        sel.appendChild(opt);
+      }
+      if (backupSettings?.gdriveAccountId && accounts.some((a) => a.id === backupSettings.gdriveAccountId)) {
+        sel.value = String(backupSettings.gdriveAccountId);
+      }
+      form.elements.autoUploadGdrive.value = backupSettings?.autoUploadGdrive ? "true" : "false";
+      form.elements.deleteLocalAfterUpload.value = backupSettings?.deleteLocalAfterUpload ? "true" : "false";
+      form.elements.maxGdriveBackups.value = String(backupSettings?.maxGdriveBackups ?? 5);
+    }
+  }
+
+  if (backupDriveBtn) {
+    backupDriveBtn.classList.toggle("hidden", !(lastGdriveState.configured && accounts.length > 0));
+  }
+}
+
+async function refreshGdrive(backupSettings = lastBackupSettings) {
+  if (!hasPerm("backup_manage")) return;
+  try {
+    const data = await api("/api/gdrive/status");
+    renderGdriveSection(data, backupSettings);
+  } catch {
+    renderGdriveSection({ configured: false, redirectUri: "", accounts: [] }, backupSettings);
+  }
+}
+
 async function refreshBackups() {
   if (!hasPerm("backup_manage")) return;
   try {
-    const data = await api("/api/backups");
+    const [data, gdriveData] = await Promise.all([
+      api("/api/backups"),
+      api("/api/gdrive/status").catch(() => ({ configured: false, redirectUri: "", accounts: [] })),
+    ]);
     const s = data.settings || {};
+    lastBackupSettings = s;
+    renderGdriveSection(gdriveData, s);
     const form = $("#backup-settings-form");
     form.elements.enabled.value = s.enabled ? "true" : "false";
     form.elements.dayOfWeek.value = String(s.dayOfWeek ?? 0);
@@ -1007,34 +1138,82 @@ async function refreshBackups() {
       listEl.appendChild(empty);
       return;
     }
+    const connectedAccounts = gdriveData?.accounts || [];
     for (const b of backups) {
       const row = document.createElement("div");
       row.className = "stack-row";
 
       const meta = document.createElement("div");
       meta.className = "stack-row-meta";
+      const titleRow = document.createElement("div");
+      titleRow.className = "brand-row";
       const title = document.createElement("strong");
       title.textContent = b.filename;
+      const storage = b.storage || "local";
+      const locBadge = document.createElement("span");
+      locBadge.className = `badge ${storage === "gdrive" ? "badge-gdrive" : storage === "both" ? "badge-both" : "badge-hpc"}`;
+      locBadge.textContent = storage === "gdrive" ? "Google Drive" : storage === "both" ? "HPC + Drive" : "HPC";
+      titleRow.append(title, locBadge);
+
       const sub = document.createElement("span");
       sub.className = "muted small";
-      sub.textContent = `${formatWibDate(b.createdAt)} • ${b.type} • ${formatBytes(b.sizeBytes)} • oleh ${b.createdBy}`;
-      meta.appendChild(title);
+      const driveInfo = b.gdriveEmail ? ` • Drive: ${b.gdriveEmail}` : "";
+      sub.textContent = `${formatWibDate(b.createdAt)} • ${b.type} • ${formatBytes(b.sizeBytes)} • oleh ${b.createdBy}${driveInfo}`;
+      meta.appendChild(titleRow);
       meta.appendChild(sub);
 
       const actions = document.createElement("div");
       actions.className = "stack-row-actions";
 
-      const dlLink = document.createElement("a");
-      dlLink.className = "btn btn-sm btn-ghost";
-      dlLink.href = `/api/backups/${encodeURIComponent(b.id)}/download`;
-      dlLink.textContent = "Download";
-      actions.appendChild(dlLink);
+      if (storage !== "gdrive") {
+        const dlLink = document.createElement("a");
+        dlLink.className = "btn btn-sm btn-ghost";
+        dlLink.href = `/api/backups/${encodeURIComponent(b.id)}/download`;
+        dlLink.textContent = "Download";
+        actions.appendChild(dlLink);
+      }
+
+      if (b.gdriveWebUrl) {
+        const driveLink = document.createElement("a");
+        driveLink.className = "btn btn-sm btn-ghost";
+        driveLink.href = b.gdriveWebUrl;
+        driveLink.target = "_blank";
+        driveLink.rel = "noopener noreferrer";
+        driveLink.textContent = "Buka di Drive";
+        actions.appendChild(driveLink);
+      }
+
+      if (storage === "local" && b.type !== "pre-restore" && gdriveData?.configured && connectedAccounts.length > 0) {
+        const upBtn = document.createElement("button");
+        upBtn.type = "button";
+        upBtn.className = "btn btn-sm btn-success";
+        upBtn.textContent = "Upload ke Drive";
+        upBtn.addEventListener("click", async () => {
+          const selectedId =
+            Number($("#gdrive-settings-form")?.elements?.gdriveAccountId?.value) ||
+            connectedAccounts[0].id;
+          const deleteLocal = $("#gdrive-settings-form")?.elements?.deleteLocalAfterUpload?.value === "true";
+          try {
+            showToast("Mengunggah backup ke Google Drive...");
+            await runJob(`/api/backups/${encodeURIComponent(b.id)}/upload-gdrive`, {
+              accountId: selectedId,
+              deleteLocal,
+            });
+            showToast(`Backup ${b.filename} terunggah & terverifikasi MD5 di Google Drive`);
+            refreshBackups();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        actions.appendChild(upBtn);
+      }
 
       const restoreBtn = document.createElement("button");
       restoreBtn.className = "btn btn-sm btn-warning";
       restoreBtn.textContent = "Restore";
       restoreBtn.addEventListener("click", async () => {
-        if (!confirm(`Restore world dari "${b.filename}"?\n\nServer Minecraft akan dihentikan terlebih dahulu.`)) return;
+        const srcHint = storage === "gdrive" ? "\n(File akan diunduh dari Google Drive terlebih dahulu.)" : "";
+        if (!confirm(`Restore world dari "${b.filename}"?${srcHint}\n\nServer Minecraft akan dihentikan terlebih dahulu.`)) return;
         if (!confirm("Konfirmasi kedua: Folder /mc-data/world saat ini akan diganti (1 backup pengaman pre-restore akan dibuat terlebih dahulu). Lanjutkan?")) return;
         try {
           showToast("Sedang merestore backup world...");
@@ -1052,7 +1231,8 @@ async function refreshBackups() {
       delBtn.className = "btn btn-sm btn-danger";
       delBtn.textContent = "Delete";
       delBtn.addEventListener("click", async () => {
-        if (!confirm(`Hapus permanen arsip "${b.filename}"?`)) return;
+        const scopeHint = storage === "both" ? " (dari HPC & Google Drive)" : storage === "gdrive" ? " (dari Google Drive)" : "";
+        if (!confirm(`Hapus permanen arsip "${b.filename}"${scopeHint}?`)) return;
         try {
           await api(`/api/backups/${encodeURIComponent(b.id)}`, { method: "DELETE" });
           showToast(`Backup ${b.filename} dihapus`);
@@ -1636,6 +1816,56 @@ $("#btn-create-backup").addEventListener("click", async () => {
   }
 });
 
+$("#btn-create-backup-gdrive").addEventListener("click", async () => {
+  const accounts = lastGdriveState?.accounts || [];
+  if (!lastGdriveState?.configured || accounts.length === 0) {
+    showToast("Hubungkan akun Google Drive terlebih dahulu", true);
+    return;
+  }
+  const form = $("#gdrive-settings-form");
+  const accountId = Number(form?.elements?.gdriveAccountId?.value) || accounts[0].id;
+  const deleteLocal = form?.elements?.deleteLocalAfterUpload?.value === "true";
+  const btn = $("#btn-create-backup-gdrive");
+  btn.disabled = true;
+  try {
+    showToast("Membuat backup world & mengunggah ke Google Drive...");
+    const res = await runJob("/api/backups", { uploadToGdriveAccountId: accountId, deleteLocal });
+    showToast(`Backup selesai & terunggah ke Google Drive: ${res.backup?.filename}`);
+    refreshBackups();
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("#btn-gdrive-connect").addEventListener("click", (e) => {
+  if (!lastGdriveState?.configured) {
+    e.preventDefault();
+    showToast("Google Drive OAuth belum dikonfigurasi di server (.env)", true);
+  }
+});
+
+$("#gdrive-settings-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  try {
+    await api("/api/backups/settings", {
+      method: "PUT",
+      body: JSON.stringify({
+        gdriveAccountId: f.elements.gdriveAccountId.value ? Number(f.elements.gdriveAccountId.value) : null,
+        autoUploadGdrive: f.elements.autoUploadGdrive.value === "true",
+        deleteLocalAfterUpload: f.elements.deleteLocalAfterUpload.value === "true",
+        maxGdriveBackups: Number(f.elements.maxGdriveBackups.value),
+      }),
+    });
+    showToast("Pengaturan Google Drive disimpan");
+    refreshBackups();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
 $("#job-close").addEventListener("click", () => $("#job-banner").classList.add("hidden"));
 
 $("#btn-refresh-backups").addEventListener("click", refreshBackups);
@@ -1902,10 +2132,30 @@ $$("#nav-tabs .tab").forEach((tab) => {
 
 // Runs after files.js and settings.js are loaded.
 document.addEventListener("DOMContentLoaded", async () => {
+  const params = new URLSearchParams(location.search);
+  const gdriveStatus = params.get("gdrive");
+  const gdriveErr = params.get("gdrive_error");
+  if (gdriveStatus || gdriveErr) {
+    history.replaceState(null, "", location.pathname + location.hash);
+  }
   try {
     const res = await api("/api/auth/me");
     showAppView(res.user);
+    if (gdriveStatus === "connected") {
+      showToast("Akun Google Drive berhasil terhubung!");
+    } else if (gdriveErr) {
+      const msg =
+        gdriveErr === "session"
+          ? "Sesi login habis saat menghubungkan Google Drive. Silakan login ulang."
+          : gdriveErr === "access_denied"
+          ? "Akses Google Drive dibatalkan."
+          : `Gagal menghubungkan Google Drive: ${gdriveErr}`;
+      showToast(msg, true);
+    }
   } catch {
     showLoginView();
+    if (gdriveErr) {
+      showToast("Silakan login dulu sebelum menghubungkan Google Drive.", true);
+    }
   }
 });

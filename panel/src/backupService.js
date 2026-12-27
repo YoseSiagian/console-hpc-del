@@ -100,6 +100,8 @@ function createBackupService({
   db,
   dockerService,
   rconService,
+  gdriveService = null,
+  serverId = "main",
   mcDataDir = "/mc-data",
   backupsDir = "/backups",
   flushWaitMs = 3000,
@@ -129,18 +131,56 @@ function createBackupService({
   function regularBackupsOver(maxBackups) {
     return db
       .listBackups()
-      .filter((b) => b.type !== "pre-restore")
+      .filter((b) => b.type !== "pre-restore" && (b.storage === "local" || b.storage === "both"))
       .slice(maxBackups);
   }
 
   function previewRetention(maxBackups) {
-    return regularBackupsOver(maxBackups).map((b) => b.filename);
+    return regularBackupsOver(maxBackups)
+      .filter((b) => b.storage === "local")
+      .map((b) => b.filename);
+  }
+
+  async function enforceDriveRetention() {
+    const settings = db.getBackupSettings();
+    const maxGdrive = Math.max(1, Math.min(20, Number(settings.maxGdriveBackups || 5)));
+    const over = db
+      .listBackups()
+      .filter((b) => b.type !== "pre-restore" && b.gdriveFileId && (b.storage === "gdrive" || b.storage === "both"))
+      .slice(maxGdrive)
+      .filter((b) => !protectedIds.has(b.id));
+
+    const removed = [];
+    for (const row of over) {
+      if (row.gdriveFileId && row.gdriveAccountId && gdriveService?.isConfigured?.()) {
+        try {
+          await gdriveService.deleteDriveFile({ accountId: row.gdriveAccountId, fileId: row.gdriveFileId });
+        } catch (err) {
+          console.error(`[mc-panel backup] Could not prune Drive file ${row.filename}:`, err.message);
+        }
+      }
+      if (row.storage === "both") {
+        db.updateBackupCloud(row.id, {
+          storage: "local",
+          gdriveFileId: null,
+          gdriveAccountId: null,
+          gdriveWebUrl: null,
+          gdriveEmail: null,
+        });
+      } else {
+        db.deleteBackupById(row.id);
+      }
+      removed.push(row.filename);
+    }
+    return removed;
   }
 
   async function enforceRetention() {
     const settings = db.getBackupSettings();
     const maxBackups = Math.max(1, Math.min(10, Number(settings.maxBackups || 4)));
-    const safetyBackups = db.listBackups().filter((b) => b.type === "pre-restore");
+    const safetyBackups = db
+      .listBackups()
+      .filter((b) => b.type === "pre-restore" && (b.storage === "local" || b.storage === "both"));
 
     const toDelete = [
       ...regularBackupsOver(maxBackups),
@@ -157,7 +197,17 @@ function createBackupService({
           continue;
         }
       }
-      db.deleteBackupById(row.id);
+      if (row.storage === "both" && row.gdriveFileId) {
+        db.updateBackupCloud(row.id, {
+          storage: "gdrive",
+          gdriveFileId: row.gdriveFileId,
+          gdriveAccountId: row.gdriveAccountId,
+          gdriveWebUrl: row.gdriveWebUrl,
+          gdriveEmail: row.gdriveEmail,
+        });
+      } else {
+        db.deleteBackupById(row.id);
+      }
       removed.push(row.filename);
     }
     return removed;
@@ -186,10 +236,64 @@ function createBackupService({
     }
   }
 
+  async function uploadBackupRowToDrive(row, { accountId, deleteLocal = false, onStep = () => {} } = {}) {
+    if (!gdriveService?.isConfigured?.()) {
+      const err = new Error("Google Drive OAuth belum dikonfigurasi di server.");
+      err.statusCode = 503;
+      throw err;
+    }
+    const targetAccountId = Number(accountId);
+    if (!Number.isInteger(targetAccountId) || targetAccountId <= 0) {
+      const err = new Error("Pilih akun Google Drive tujuan terlebih dahulu.");
+      err.statusCode = 400;
+      throw err;
+    }
+    const filePath = safeBackupPath(row.filename);
+    await fs.access(filePath).catch(() => {
+      const err = new Error("Backup archive missing on local disk");
+      err.statusCode = 404;
+      throw err;
+    });
+
+    const uploaded = await gdriveService.uploadBackupFile({
+      accountId: targetAccountId,
+      serverId,
+      filePath,
+      filename: row.filename,
+      onStep,
+    });
+
+    let updated = db.updateBackupCloud(row.id, {
+      storage: "both",
+      gdriveFileId: uploaded.fileId,
+      gdriveAccountId: targetAccountId,
+      gdriveWebUrl: uploaded.webViewLink,
+      gdriveEmail: uploaded.email,
+    });
+
+    if (deleteLocal && row.type !== "pre-restore") {
+      await fs.unlink(filePath).catch((err) => {
+        if (err.code !== "ENOENT") throw err;
+      });
+      updated = db.updateBackupCloud(row.id, {
+        storage: "gdrive",
+        gdriveFileId: uploaded.fileId,
+        gdriveAccountId: targetAccountId,
+        gdriveWebUrl: uploaded.webViewLink,
+        gdriveEmail: uploaded.email,
+      });
+    }
+
+    await enforceDriveRetention();
+    return updated;
+  }
+
   async function createBackupInternal({
     type = "manual",
     createdBy = "admin",
     onStep = () => {},
+    uploadToGdriveAccountId = null,
+    deleteLocal = false,
   } = {}) {
     await ensureDir();
     const worldDir = path.join(mcDataDir, "world");
@@ -247,7 +351,7 @@ function createBackupService({
     }
 
     const st = await fs.stat(destPath);
-    const created = db.insertBackup({
+    let created = db.insertBackup({
       filename,
       type,
       sizeBytes: st.size,
@@ -255,7 +359,50 @@ function createBackupService({
       createdBy,
     });
     const pruned = await enforceRetention();
-    return { backup: created, pruned };
+
+    const settings = db.getBackupSettings();
+    const explicitAccount = uploadToGdriveAccountId ? Number(uploadToGdriveAccountId) : null;
+    const targetAccountId =
+      explicitAccount ||
+      (type !== "pre-restore" && settings.autoUploadGdrive && settings.gdriveAccountId
+        ? settings.gdriveAccountId
+        : null);
+    const shouldDeleteLocal = explicitAccount ? Boolean(deleteLocal) : Boolean(settings.deleteLocalAfterUpload);
+
+    let gdriveError = null;
+    if (targetAccountId && gdriveService?.isConfigured?.()) {
+      try {
+        created = await uploadBackupRowToDrive(created, {
+          accountId: targetAccountId,
+          deleteLocal: shouldDeleteLocal,
+          onStep,
+        });
+      } catch (err) {
+        if (explicitAccount) throw err;
+        gdriveError = err.message;
+        console.error(`[mc-panel backup] Auto-upload ke Google Drive gagal (${filename}):`, err.message);
+      }
+    }
+
+    return { backup: created, pruned, ...(gdriveError ? { gdriveError } : {}) };
+  }
+
+  async function uploadBackupToDrive(id, { accountId, deleteLocal = false, onStep = () => {} } = {}) {
+    protectedIds.add(Number(id));
+    try {
+      return await runExclusive("gdrive-upload", async () => {
+        const row = db.getBackupById(id);
+        if (!row) {
+          const err = new Error("Backup not found");
+          err.statusCode = 404;
+          throw err;
+        }
+        const backup = await uploadBackupRowToDrive(row, { accountId, deleteLocal, onStep });
+        return { backup };
+      });
+    } finally {
+      protectedIds.delete(Number(id));
+    }
   }
 
   async function createBackup(opts) {
@@ -278,6 +425,13 @@ function createBackupService({
       await fs.unlink(filePath).catch((err) => {
         if (err.code !== "ENOENT") throw err;
       });
+      if (row.gdriveFileId && row.gdriveAccountId && gdriveService?.isConfigured?.()) {
+        try {
+          await gdriveService.deleteDriveFile({ accountId: row.gdriveAccountId, fileId: row.gdriveFileId });
+        } catch (err) {
+          console.error(`[mc-panel backup] Warning: failed to delete Drive file ${row.filename}:`, err.message);
+        }
+      }
       db.deleteBackupById(row.id);
       return { deleted: row.filename };
     });
@@ -287,6 +441,11 @@ function createBackupService({
     const row = db.getBackupById(id);
     if (!row) {
       const err = new Error("Backup not found");
+      err.statusCode = 404;
+      throw err;
+    }
+    if (row.storage === "gdrive") {
+      const err = new Error("Backup ini hanya tersimpan di Google Drive. Gunakan tombol Buka di Drive.");
       err.statusCode = 404;
       throw err;
     }
@@ -317,63 +476,91 @@ function createBackupService({
       err.statusCode = 404;
       throw err;
     }
-    const archivePath = safeBackupPath(row.filename);
-    await fs.access(archivePath).catch(() => {
-      const err = new Error("Backup archive missing on disk");
-      err.statusCode = 404;
-      throw err;
-    });
+    let archivePath = safeBackupPath(row.filename);
+    let tempDownloadedPath = null;
 
-    onStep("Memeriksa arsip");
-    await assertRestorableArchive(archivePath);
-
-    // Stop mc-server gracefully if running
-    const summary = await dockerService.getServerSummary();
-    if (summary.state !== "Offline") {
-      onStep("Mematikan server");
-      await dockerService.stopServer((cmd) => rconService.sendCommand(cmd));
-      if (typeof rconService.disconnect === "function") {
-        await rconService.disconnect().catch(() => {});
-      }
-    }
-
-    // Create 1 safety pre-restore backup if world currently exists
-    const worldDir = path.join(mcDataDir, "world");
-    let safetyBackup = null;
-    const worldExists = await fs
-      .access(worldDir)
+    const hasLocal = await fs
+      .access(archivePath)
       .then(() => true)
       .catch(() => false);
-    if (worldExists) {
-      const res = await createSafetyBackupInternal(actorUsername, onStep);
-      safetyBackup = res.backup;
+
+    if (!hasLocal) {
+      if (row.gdriveFileId && row.gdriveAccountId && gdriveService?.isConfigured?.()) {
+        await ensureDir();
+        tempDownloadedPath = path.join(
+          backupsDir,
+          `.gdrive-restore-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.tar.gz`
+        );
+        await gdriveService.downloadBackupFile({
+          accountId: row.gdriveAccountId,
+          fileId: row.gdriveFileId,
+          destPath: tempDownloadedPath,
+          onStep,
+        });
+        archivePath = tempDownloadedPath;
+      } else {
+        const err = new Error("Backup archive missing on disk");
+        err.statusCode = 404;
+        throw err;
+      }
     }
 
-    onStep("Memasang world dari backup");
-    const tmpExtract = await fs.mkdtemp(path.join(mcDataDir, ".restore-tmp-"));
-    const oldBackupDir = path.join(mcDataDir, `.world-old-${Date.now()}`);
     try {
-      await execFileAsync("tar", ["-xzf", archivePath, "-C", tmpExtract]);
-      const extractedWorld = path.join(tmpExtract, "world");
-      await fs.access(extractedWorld);
+      onStep("Memeriksa arsip");
+      await assertRestorableArchive(archivePath);
 
-      if (worldExists) {
-        await fs.rename(worldDir, oldBackupDir);
-      }
-      try {
-        await fs.rename(extractedWorld, worldDir);
-      } catch (swapErr) {
-        if (worldExists) {
-          await fs.rename(oldBackupDir, worldDir).catch(() => {});
+      // Stop mc-server gracefully if running
+      const summary = await dockerService.getServerSummary();
+      if (summary.state !== "Offline") {
+        onStep("Mematikan server");
+        await dockerService.stopServer((cmd) => rconService.sendCommand(cmd));
+        if (typeof rconService.disconnect === "function") {
+          await rconService.disconnect().catch(() => {});
         }
-        throw swapErr;
       }
-      await fs.rm(oldBackupDir, { recursive: true, force: true });
-    } finally {
-      await fs.rm(tmpExtract, { recursive: true, force: true });
-    }
 
-    return { restored: row.filename, safetyBackup };
+      // Create 1 safety pre-restore backup if world currently exists
+      const worldDir = path.join(mcDataDir, "world");
+      let safetyBackup = null;
+      const worldExists = await fs
+        .access(worldDir)
+        .then(() => true)
+        .catch(() => false);
+      if (worldExists) {
+        const res = await createSafetyBackupInternal(actorUsername, onStep);
+        safetyBackup = res.backup;
+      }
+
+      onStep("Memasang world dari backup");
+      const tmpExtract = await fs.mkdtemp(path.join(mcDataDir, ".restore-tmp-"));
+      const oldBackupDir = path.join(mcDataDir, `.world-old-${Date.now()}`);
+      try {
+        await execFileAsync("tar", ["-xzf", archivePath, "-C", tmpExtract]);
+        const extractedWorld = path.join(tmpExtract, "world");
+        await fs.access(extractedWorld);
+
+        if (worldExists) {
+          await fs.rename(worldDir, oldBackupDir);
+        }
+        try {
+          await fs.rename(extractedWorld, worldDir);
+        } catch (swapErr) {
+          if (worldExists) {
+            await fs.rename(oldBackupDir, worldDir).catch(() => {});
+          }
+          throw swapErr;
+        }
+        await fs.rm(oldBackupDir, { recursive: true, force: true });
+      } finally {
+        await fs.rm(tmpExtract, { recursive: true, force: true });
+      }
+
+      return { restored: row.filename, safetyBackup, fromGdrive: Boolean(tempDownloadedPath) };
+    } finally {
+      if (tempDownloadedPath) {
+        await fs.rm(tempDownloadedPath, { force: true }).catch(() => {});
+      }
+    }
   }
 
   function validateSettings(payload) {
@@ -421,6 +608,34 @@ function createBackupService({
         throw err;
       }
       out.maxBackups = maxB;
+    }
+    if (payload.gdriveAccountId !== undefined) {
+      if (payload.gdriveAccountId === null || payload.gdriveAccountId === "") {
+        out.gdriveAccountId = null;
+      } else {
+        const id = Number(payload.gdriveAccountId);
+        if (!Number.isInteger(id) || id <= 0) {
+          const err = new Error("gdriveAccountId must be a valid account id");
+          err.statusCode = 400;
+          throw err;
+        }
+        out.gdriveAccountId = id;
+      }
+    }
+    if (payload.autoUploadGdrive !== undefined) {
+      out.autoUploadGdrive = Boolean(payload.autoUploadGdrive);
+    }
+    if (payload.deleteLocalAfterUpload !== undefined) {
+      out.deleteLocalAfterUpload = Boolean(payload.deleteLocalAfterUpload);
+    }
+    if (payload.maxGdriveBackups !== undefined) {
+      const maxG = Number(payload.maxGdriveBackups);
+      if (!Number.isInteger(maxG) || maxG < 1 || maxG > 20) {
+        const err = new Error("maxGdriveBackups must be integer 1..20");
+        err.statusCode = 400;
+        throw err;
+      }
+      out.maxGdriveBackups = maxG;
     }
     return out;
   }
@@ -481,17 +696,19 @@ function createBackupService({
     previewRetention,
     createBackup,
     createSafetyBackupInternal,
+    uploadBackupToDrive,
     runExclusive,
     deleteBackup,
     getBackupForDownload,
     restoreBackup,
     enforceRetention,
+    enforceDriveRetention,
     checkScheduleTick,
     startScheduler,
     stopScheduler,
     isBusy: () => Boolean(activeTask),
     // Starting the server while its world is being read or replaced could corrupt it.
-    blocksServerStart: () => Boolean(activeTask) && activeTask !== "delete",
+    blocksServerStart: () => Boolean(activeTask) && activeTask !== "delete" && activeTask !== "gdrive-upload",
   };
 }
 
