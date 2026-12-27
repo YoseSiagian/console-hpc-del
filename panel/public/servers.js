@@ -165,6 +165,7 @@ async function enterServer(id, tab, path, { push = true } = {}) {
   else history.replaceState(null, "", location.hash);
 
   refreshStatus();
+  window.mcMetrics?.startPolling();
   connectConsoleWs();
   resumeRunningJob();
   statusTimer = setInterval(refreshStatus, 4000);

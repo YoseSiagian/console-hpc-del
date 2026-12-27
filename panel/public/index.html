@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Game Panel</title>
-  <link rel="stylesheet" href="/styles.css?v=9" />
+  <link rel="stylesheet" href="/styles.css?v=12" />
 </head>
 <body>
   <div id="login-view" class="login-wrapper">
@@ -189,30 +189,109 @@
 
     <main>
       <section id="tab-dashboard" class="tab-panel hidden">
-        <section class="stats-grid">
-          <div class="stat-card">
-            <span class="stat-label">CPU Usage</span>
-            <strong id="stat-cpu" class="stat-value">0.0%</strong>
+        <section class="card monitor-card" aria-label="Live Server Monitoring">
+          <div class="monitor-header">
+            <h2 class="monitor-title">Live Server Monitoring</h2>
+            <span id="monitor-clock" class="monitor-clock" title="Waktu Indonesia Barat (WIB)">--.--.--</span>
           </div>
-          <div class="stat-card">
-            <span class="stat-label">Memory</span>
-            <strong id="stat-ram" class="stat-value">0 MB / 6.5 GiB</strong>
-          </div>
-          <div class="stat-card">
-            <span class="stat-label">Players Online</span>
-            <strong id="stat-players" class="stat-value">0 / 10</strong>
-          </div>
-          <div class="stat-card">
-            <div class="stat-head-row">
-              <span class="stat-label">Server TPS</span>
-              <button type="button" id="btn-refresh-tps" class="btn btn-xs btn-ghost" title="Baca TPS langsung via RCON">Refresh</button>
+
+          <div class="meter-group">
+            <div class="meter-row">
+              <div class="meter-meta">
+                <span id="stat-cpu-label" class="meter-label">CPU</span>
+                <strong id="stat-cpu" class="meter-value">0.0%</strong>
+              </div>
+              <div class="meter-track" role="progressbar" aria-label="CPU usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div id="bar-cpu" class="meter-fill meter-fill-cpu" style="width: 0%"></div>
+              </div>
             </div>
-            <strong id="stat-tps" class="stat-value">—</strong>
-            <span id="stat-tps-sub" class="muted xsmall">Server offline</span>
+
+            <div class="meter-row">
+              <div class="meter-meta">
+                <span class="meter-label">Memory (RAM)</span>
+                <strong id="stat-ram" class="meter-value">0 MB / 12.00 GiB (0%)</strong>
+              </div>
+              <div class="meter-track" role="progressbar" aria-label="Memory usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div id="bar-ram" class="meter-fill meter-fill-ram" style="width: 0%"></div>
+              </div>
+            </div>
           </div>
-          <div class="stat-card">
-            <span class="stat-label">Uptime / World Disk</span>
-            <strong id="stat-uptime" class="stat-value">0m • 0 MB</strong>
+
+          <div class="net-live-row">
+            <div class="net-speeds">
+              <span class="net-speed-label">Internet Speed</span>
+              <span class="net-speed-chip net-rx" title="Download masuk ke server">
+                <span class="net-arrow">↓</span>
+                <strong id="stat-net-rx">0 B/s</strong>
+              </span>
+              <span class="net-speed-chip net-tx" title="Upload keluar dari server (termasuk streaming LOD Voxy)">
+                <span class="net-arrow">↑</span>
+                <strong id="stat-net-tx">0 B/s</strong>
+              </span>
+            </div>
+            <span id="stat-net-io" class="net-io-total">RX 0 KB · TX 0 KB</span>
+          </div>
+
+          <div class="monitor-meta-grid">
+            <div class="meta-cell">
+              <span class="stat-label">Players Online</span>
+              <strong id="stat-players" class="stat-value">0 / 10</strong>
+            </div>
+            <div class="meta-cell">
+              <div class="stat-head-row">
+                <span class="stat-label">Server TPS</span>
+                <button type="button" id="btn-refresh-tps" class="btn btn-xs btn-ghost" title="Baca TPS langsung via RCON">Refresh</button>
+              </div>
+              <strong id="stat-tps" class="stat-value">—</strong>
+              <span id="stat-tps-sub" class="muted xsmall">Server offline</span>
+            </div>
+            <div class="meta-cell">
+              <span class="stat-label">World Disk</span>
+              <strong id="stat-world-disk" class="stat-value">0 MB</strong>
+            </div>
+            <div class="meta-cell">
+              <span class="stat-label">Uptime</span>
+              <strong id="stat-uptime" class="stat-value">0m</strong>
+            </div>
+          </div>
+        </section>
+
+        <section class="charts-grid" aria-label="Resource Trend Charts">
+          <div class="card chart-card">
+            <div class="chart-header">
+              <div class="chart-title-group">
+                <h2 id="chart-cpu-ram-title">CPU &amp; RAM Trend (1h)</h2>
+                <div class="chart-range-group" role="group" aria-label="Rentang waktu grafik">
+                  <button type="button" class="chart-range-btn" data-range="15m">15m</button>
+                  <button type="button" class="chart-range-btn active" data-range="1h">1h</button>
+                </div>
+              </div>
+              <div class="chart-legend">
+                <span class="legend-item legend-cpu"><i></i>CPU</span>
+                <span class="legend-item legend-ram"><i></i>RAM</span>
+              </div>
+            </div>
+            <div class="chart-stage">
+              <div id="chart-cpu-ram" class="chart-svg-wrap"></div>
+              <div id="tooltip-cpu-ram" class="chart-tooltip hidden" role="tooltip"></div>
+            </div>
+          </div>
+
+          <div class="card chart-card">
+            <div class="chart-header">
+              <div class="chart-title-group">
+                <h2 id="chart-net-title">Internet Speed Trend (1h)</h2>
+                <span id="net-peak-badge" class="badge badge-net-peak">Peak 0 B/s</span>
+              </div>
+              <div class="chart-legend">
+                <span class="legend-item legend-rx"><i></i>Download (RX)</span>
+                <span class="legend-item legend-tx"><i></i>Upload (TX)</span>
+              </div>
+            </div>
+            <div class="chart-stage">
+              <div id="chart-network" class="chart-svg-wrap"></div>
+              <div id="tooltip-network" class="chart-tooltip hidden" role="tooltip"></div>
+            </div>
           </div>
         </section>
 
@@ -615,9 +694,10 @@
   </dialog>
 
   <script src="/vendor/editor.js?v=1" defer></script>
-  <script src="/app.js?v=11" defer></script>
-  <script src="/files.js?v=9" defer></script>
-  <script src="/settings.js?v=9" defer></script>
-  <script src="/servers.js?v=10" defer></script>
+  <script src="/app.js?v=12" defer></script>
+  <script src="/metrics.js?v=1" defer></script>
+  <script src="/files.js?v=10" defer></script>
+  <script src="/settings.js?v=10" defer></script>
+  <script src="/servers.js?v=11" defer></script>
 </body>
 </html>

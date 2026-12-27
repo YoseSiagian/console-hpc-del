@@ -790,6 +790,275 @@ dialog::backdrop { background: rgba(0,0,0,0.6); }
 }
 
 /* Login, server list and server panel */
+/* Live Monitoring & Trend Charts (HPC Monitoring Hub inspired) */
+.monitor-card {
+  margin-bottom: 14px;
+  border-color: rgba(34, 211, 238, 0.24);
+  background: linear-gradient(180deg, rgba(16, 26, 38, 0.94), rgba(14, 19, 28, 0.96));
+  box-shadow: inset 0 1px 0 rgba(34, 211, 238, 0.08);
+}
+.monitor-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.monitor-title {
+  margin: 0;
+  font-size: 1.04rem;
+  font-weight: 700;
+  color: #22d3ee;
+  letter-spacing: 0.01em;
+}
+.monitor-clock {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+.meter-group {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+.meter-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.meter-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.meter-label {
+  font-size: 0.86rem;
+  color: #cbd5e1;
+}
+.meter-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9rem;
+  color: #f8fafc;
+}
+.meter-track {
+  width: 100%;
+  height: 9px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  overflow: hidden;
+}
+.meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+.meter-fill-cpu {
+  background: linear-gradient(90deg, #06b6d4, #22d3ee);
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.35);
+}
+.meter-fill-ram {
+  background: linear-gradient(90deg, #10b981, #22d3ee 55%, #a855f7);
+  box-shadow: 0 0 10px rgba(168, 85, 247, 0.28);
+}
+.net-live-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 15px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+.net-speeds {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.net-speed-label {
+  font-size: 0.84rem;
+  color: var(--muted);
+  margin-right: 4px;
+}
+.net-speed-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82rem;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+.net-speed-chip.net-rx { color: #34d399; border-color: rgba(16, 185, 129, 0.35); }
+.net-speed-chip.net-tx { color: #22d3ee; border-color: rgba(34, 211, 238, 0.35); }
+.net-arrow { font-weight: 700; }
+.net-io-total {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.83rem;
+  color: #cbd5e1;
+}
+.monitor-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+.meta-cell {
+  background: rgba(8, 12, 20, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.charts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.chart-card {
+  border-color: rgba(168, 85, 247, 0.22);
+  background: linear-gradient(180deg, rgba(16, 22, 34, 0.95), rgba(11, 15, 24, 0.97));
+  padding: 14px 16px;
+}
+.chart-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+.chart-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chart-title-group h2 {
+  margin: 0;
+  font-size: 0.95rem;
+  color: #e2e8f0;
+}
+.chart-range-group {
+  display: inline-flex;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.chart-range-btn {
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.chart-range-btn.active {
+  background: rgba(34, 211, 238, 0.18);
+  color: #67e8f9;
+}
+.badge-net-peak {
+  background: rgba(16, 185, 129, 0.14);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.chart-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.76rem;
+  color: #94a3b8;
+}
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.legend-item i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.legend-cpu i { background: #22d3ee; }
+.legend-ram i { background: #a855f7; }
+.legend-rx i { background: #10b981; }
+.legend-tx i { background: #22d3ee; }
+
+.chart-stage {
+  position: relative;
+  width: 100%;
+  min-height: 170px;
+  border-radius: 8px;
+  background: rgba(6, 10, 17, 0.6);
+  border: 1px solid rgba(148, 163, 184, 0.1);
+  padding: 4px 2px 0;
+}
+.chart-svg-wrap { width: 100%; }
+.chart-svg { display: block; width: 100%; height: auto; touch-action: none; }
+.chart-hit { cursor: crosshair; }
+.chart-tooltip {
+  position: absolute;
+  top: 8px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 4;
+  background: rgba(13, 17, 23, 0.94);
+  border: 1px solid rgba(34, 211, 238, 0.38);
+  border-radius: 7px;
+  padding: 6px 9px;
+  font-size: 0.74rem;
+  min-width: 165px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+.chart-tooltip-time {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #cbd5e1;
+  font-weight: 700;
+  margin-bottom: 3px;
+}
+.chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+.chart-tooltip-row strong {
+  margin-left: auto;
+  color: #f8fafc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.chart-tooltip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  .charts-grid { grid-template-columns: 1fr; }
+  .chart-tooltip { min-width: 145px; font-size: 0.7rem; }
+  .meter-fill { transition: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .meter-fill { transition: none; }
+}
+
 .login-card { max-width: 380px; }
 .login-sub { margin: 6px 0 18px; }
 .back-btn { align-self: flex-start; margin-bottom: 6px; }

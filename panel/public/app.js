@@ -809,12 +809,21 @@ function renderStatus(data) {
     el.disabled = !isRunning;
   });
 
+  const memPercent =
+    server.memPercent !== undefined && server.memPercent !== null
+      ? Number(server.memPercent)
+      : server.memLimitBytes > 0
+        ? (server.memUsedBytes / server.memLimitBytes) * 100
+        : 0;
   $("#stat-cpu").textContent = `${server.cpuPercent.toFixed(1)}%`;
-  $("#stat-ram").textContent = `${formatBytes(server.memUsedBytes)} / ${formatBytes(server.memLimitBytes)}`;
+  $("#stat-ram").textContent = `${formatBytes(server.memUsedBytes)} / ${formatBytes(server.memLimitBytes)} (${Math.round(memPercent)}%)`;
   const maxPlayers = players?.max || 10;
   $("#stat-players").textContent = `${players?.online || 0} / ${maxPlayers}`;
   renderTpsDisplay(tps, server.state);
-  $("#stat-uptime").textContent = `${formatDuration(server.uptimeSeconds)} • ${formatBytes(worldSizeBytes)}`;
+  const worldDiskEl = $("#stat-world-disk");
+  if (worldDiskEl) worldDiskEl.textContent = formatBytes(worldSizeBytes);
+  $("#stat-uptime").textContent = formatDuration(server.uptimeSeconds);
+  window.mcMetrics?.updateLive(data);
   // Each server has its own addresses; a missing one is hidden rather than guessed.
   const publicAddress = data.addresses?.public || serverAddress || "";
   const lanAddress = data.addresses?.lan || "";
@@ -1384,6 +1393,7 @@ function activateTab(tabName, filesPath) {
   $$(".tab-panel").forEach((p) => {
     p.classList.toggle("hidden", p.id !== `tab-${tabName}`);
   });
+  if (tabName === "dashboard") window.mcMetrics?.refreshHistory();
   if (tabName === "players") refreshPlayers();
   if (tabName === "config") refreshConfig();
   if (tabName === "backups") refreshBackups();
@@ -1393,6 +1403,7 @@ function activateTab(tabName, filesPath) {
 
 function stopServerActivity() {
   clearInterval(statusTimer);
+  window.mcMetrics?.stopPolling();
   $("#job-banner").classList.add("hidden");
   if (consoleWs) {
     consoleWs.close();
@@ -1428,6 +1439,7 @@ function showAppView(user) {
 // Clears what belongs to the previous server before another one opens.
 function resetServerUi() {
   stopServerActivity();
+  window.mcMetrics?.reset();
   $("#console-output").textContent = "";
   $("#restart-banner").classList.add("hidden");
   $("#ta-lock-banner").classList.add("hidden");

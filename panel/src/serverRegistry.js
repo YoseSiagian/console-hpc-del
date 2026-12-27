@@ -8,6 +8,7 @@ const { createDockerService } = require("./dockerService");
 const { createRconService } = require("./rconService");
 const { createSlpService } = require("./slpService");
 const { createMcDataService } = require("./mcDataService");
+const { createMetricsService } = require("./metricsService");
 const { createBackupService } = require("./backupService");
 const { createWorldFilesService } = require("./worldFilesService");
 const { createFileManagerService } = require("./fileManagerService");
@@ -134,6 +135,7 @@ function createServerRegistry({
       deps.rconService ||
       createRconService({ host: config.rconHost, port: config.rconPort, password: () => readRconPassword(config) });
     const slpService = deps.slpService || createSlpService({ host: config.slpHost, port: config.slpPort });
+    const metricsService = deps.metricsService || createMetricsService({ dockerService, slpService });
     const mcDataService = deps.mcDataService || createMcDataService(config.dataDir);
     const backupService =
       deps.backupService ||
@@ -163,6 +165,7 @@ function createServerRegistry({
       dockerService,
       rconService,
       slpService,
+      metricsService,
       mcDataService,
       backupService,
       worldFilesService,
@@ -179,7 +182,10 @@ function createServerRegistry({
       onChange: (rel) => onChange(bundle, rel),
     });
     decorate(bundle);
-    if (schedulersRunning) backupService.startScheduler?.();
+    if (schedulersRunning) {
+      backupService.startScheduler?.();
+      metricsService.start?.();
+    }
     return bundle;
   }
 
@@ -188,6 +194,7 @@ function createServerRegistry({
     if (!bundle) return;
     bundles.delete(id);
     bundle.backupService.stopScheduler?.();
+    bundle.metricsService?.stop?.();
     bundle.rconService.disconnect?.().catch(() => {});
   }
 
@@ -224,7 +231,11 @@ function createServerRegistry({
     },
     startSchedulers() {
       schedulersRunning = true;
-      for (const { id } of db.listServers()) this.get(id).backupService.startScheduler?.();
+      for (const { id } of db.listServers()) {
+        const bundle = this.get(id);
+        bundle.backupService.startScheduler?.();
+        bundle.metricsService?.start?.();
+      }
     },
   };
 }

@@ -14,21 +14,23 @@ function stripAnsiAndPrompt(line) {
     .trimEnd();
 }
 
-function calcCpuPercent(stats) {
+function calcCpuStats(stats) {
   const cpuDelta =
     (stats?.cpu_stats?.cpu_usage?.total_usage || 0) -
     (stats?.precpu_stats?.cpu_usage?.total_usage || 0);
   const sysDelta =
     (stats?.cpu_stats?.system_cpu_usage || 0) -
     (stats?.precpu_stats?.system_cpu_usage || 0);
-  const cpus =
+  const cpuCores =
     stats?.cpu_stats?.online_cpus ||
     stats?.cpu_stats?.cpu_usage?.percpu_usage?.length ||
     1;
   if (sysDelta <= 0 || cpuDelta <= 0) {
-    return 0;
+    return { cpuPercent: 0, cpuRawPercent: 0, cpuCores };
   }
-  return Number(((cpuDelta / sysDelta) * cpus * 100).toFixed(1));
+  const cpuPercent = Number(Math.min(100, Math.max(0, (cpuDelta / sysDelta) * 100)).toFixed(1));
+  const cpuRawPercent = Number(((cpuDelta / sysDelta) * cpuCores * 100).toFixed(1));
+  return { cpuPercent, cpuRawPercent, cpuCores };
 }
 
 function calcMemUsage(stats) {
@@ -42,9 +44,27 @@ function calcMemUsage(stats) {
   return { usedBytes: used, limitBytes: limit };
 }
 
-function createDockerService(docker, { container: containerName = MC_CONTAINER } = {}) {
+function calcNetworkTotals(stats) {
+  let rxBytes = 0;
+  let txBytes = 0;
+  const networks = stats?.networks;
+  if (networks && typeof networks === "object") {
+    for (const iface of Object.values(networks)) {
+      if (!iface || typeof iface !== "object") continue;
+      const rx = Number(iface.rx_bytes);
+      const tx = Number(iface.tx_bytes);
+      if (Number.isFinite(rx) && rx > 0) rxBytes += rx;
+      if (Number.isFinite(tx) && tx > 0) txBytes += tx;
+    }
+  }
+  return { rxBytes: Math.floor(rxBytes), txBytes: Math.floor(txBytes) };
+}
+
+function createDockerService(docker, { container: containerName = MC_CONTAINER, now: nowFn = () => Date.now() } = {}) {
   let cachedStats = null;
   let cachedStatsAt = 0;
+  let prevNet = null;
+  let lastNetRate = { rxBps: 0, txBps: 0 };
 
   async function getTaLockStatus() {
     try {
@@ -97,31 +117,72 @@ function createDockerService(docker, { container: containerName = MC_CONTAINER }
         : 0;
 
     let cpuPercent = 0;
+    let cpuRawPercent = 0;
+    let cpuCores = 0;
     let memUsedBytes = 0;
     let memLimitBytes = info?.HostConfig?.Memory || DEFAULT_MEM_LIMIT_BYTES;
+    let netRxBytes = 0;
+    let netTxBytes = 0;
+    let netRxBps = 0;
+    let netTxBps = 0;
 
     if (running) {
-      const now = Date.now();
+      const now = nowFn();
       if (!cachedStats || now - cachedStatsAt > 2000) {
         try {
           cachedStats = await container.stats({ stream: false });
           cachedStatsAt = now;
+          const net = calcNetworkTotals(cachedStats);
+          if (
+            prevNet &&
+            prevNet.startedAt === startedAt &&
+            now > prevNet.at &&
+            net.rxBytes >= prevNet.rxBytes &&
+            net.txBytes >= prevNet.txBytes
+          ) {
+            const dtSec = (now - prevNet.at) / 1000;
+            lastNetRate = {
+              rxBps: Math.round((net.rxBytes - prevNet.rxBytes) / dtSec),
+              txBps: Math.round((net.txBytes - prevNet.txBytes) / dtSec),
+            };
+          } else if (
+            !prevNet ||
+            prevNet.startedAt !== startedAt ||
+            net.rxBytes < prevNet.rxBytes ||
+            net.txBytes < prevNet.txBytes
+          ) {
+            lastNetRate = { rxBps: 0, txBps: 0 };
+          }
+          prevNet = { rxBytes: net.rxBytes, txBytes: net.txBytes, at: now, startedAt };
         } catch {
           // Ignore transient stats errors while starting/stopping
         }
       }
       if (cachedStats) {
-        cpuPercent = calcCpuPercent(cachedStats);
+        const cpu = calcCpuStats(cachedStats);
+        cpuPercent = cpu.cpuPercent;
+        cpuRawPercent = cpu.cpuRawPercent;
+        cpuCores = cpu.cpuCores;
         const mem = calcMemUsage(cachedStats);
         memUsedBytes = mem.usedBytes;
         if (mem.limitBytes > 0) {
           memLimitBytes = mem.limitBytes;
         }
+        const net = calcNetworkTotals(cachedStats);
+        netRxBytes = net.rxBytes;
+        netTxBytes = net.txBytes;
+        netRxBps = lastNetRate.rxBps;
+        netTxBps = lastNetRate.txBps;
       }
     } else {
       cachedStats = null;
       cachedStatsAt = 0;
+      prevNet = null;
+      lastNetRate = { rxBps: 0, txBps: 0 };
     }
+
+    const memPercent =
+      memLimitBytes > 0 ? Number(Math.min(100, (memUsedBytes / memLimitBytes) * 100).toFixed(1)) : 0;
 
     return {
       container: containerName,
@@ -130,8 +191,15 @@ function createDockerService(docker, { container: containerName = MC_CONTAINER }
       startedAt,
       uptimeSeconds,
       cpuPercent,
+      cpuRawPercent,
+      cpuCores,
       memUsedBytes,
       memLimitBytes,
+      memPercent,
+      netRxBytes,
+      netTxBytes,
+      netRxBps,
+      netTxBps,
     };
   }
 
@@ -269,5 +337,8 @@ module.exports = {
   MC_CONTAINER,
   TA_LOCK_CONTAINER,
   DEFAULT_MEM_LIMIT_BYTES,
+  calcCpuStats,
+  calcMemUsage,
+  calcNetworkTotals,
   createDockerService,
 };

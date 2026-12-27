@@ -408,6 +408,8 @@ function createApp(deps = {}) {
       const publicAddress = req.srv.config.publicAddress;
       const lanAddress = req.srv.config.lanAddress;
 
+      req.srv.metricsService?.seedIfEmpty?.(server, players?.online || 0);
+
       res.json({
         server,
         taLock,
@@ -423,6 +425,17 @@ function createApp(deps = {}) {
           lan: lanAddress,
         },
       });
+    })
+  );
+
+  app.get(
+    "/api/metrics/history",
+    requireAuth,
+    auth.requirePermission("view_dashboard"),
+    asyncRoute(async (req, res) => {
+      const range = req.query.range === "15m" ? "15m" : "1h";
+      const history = req.srv.metricsService.getHistory({ range });
+      res.json(history);
     })
   );
 
