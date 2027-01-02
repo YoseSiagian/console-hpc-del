@@ -6,7 +6,7 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --no-warnings --test test/panel.test.js test/data-safety.test.js test/files-settings.test.js test/servers.test.js test/metrics.test.js test/gdrive.test.js",
+    "test": "node --no-warnings --test test/panel.test.js test/data-safety.test.js test/files-settings.test.js test/servers.test.js test/metrics.test.js test/gdrive.test.js test/console-filter.test.js",
     "build:editor": "esbuild tools/editor.js --bundle --minify --format=iife --target=es2020 --legal-comments=eof --outfile=public/vendor/editor.js"
   },
   "dependencies": {

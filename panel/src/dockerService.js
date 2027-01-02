@@ -15,6 +15,16 @@ function stripAnsiAndPrompt(line) {
     .trimEnd();
 }
 
+// Tools inside the Minecraft container (rcon-cli) log these two lines on every call.
+// Only this exact pair from the container itself is hidden: RCON errors, failed logins
+// and connections from any other address stay visible. The server's own log is untouched.
+const LOCAL_RCON_NOISE_RE =
+  /^\[[^\]]+\] \[[^\]]+\/INFO\](?: \[[^\]]+\])?: Thread RCON Client \/0:0:0:0:0:0:0:1 (?:started|shutting down)$/;
+
+function isLocalRconNoise(line) {
+  return LOCAL_RCON_NOISE_RE.test(line);
+}
+
 function calcCpuStats(stats) {
   const cpuDelta =
     (stats?.cpu_stats?.cpu_usage?.total_usage || 0) -
@@ -280,7 +290,7 @@ function createDockerService(
       follow: true,
       stdout: true,
       stderr: true,
-      tail: 200,
+      tail: 500, // the page keeps 500 lines; hidden lines count here too
       timestamps: false,
     });
 
@@ -293,7 +303,7 @@ function createDockerService(
       lineBuf = parts.pop() || "";
       for (const raw of parts) {
         const clean = stripAnsiAndPrompt(raw);
-        if (clean) {
+        if (clean && !isLocalRconNoise(clean)) {
           emitter.emit("line", clean);
         }
       }
@@ -317,8 +327,9 @@ function createDockerService(
     });
 
     stream.on("end", () => {
-      if (lineBuf.trim()) {
-        emitter.emit("line", stripAnsiAndPrompt(lineBuf));
+      const rest = stripAnsiAndPrompt(lineBuf);
+      if (rest.trim() && !isLocalRconNoise(rest)) {
+        emitter.emit("line", rest);
       }
       emitter.emit("end");
     });
@@ -358,4 +369,5 @@ module.exports = {
   calcMemUsage,
   calcNetworkTotals,
   createDockerService,
+  isLocalRconNoise,
 };
