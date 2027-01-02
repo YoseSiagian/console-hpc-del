@@ -5,13 +5,6 @@
 let serverList = [];
 let homeTimer = null;
 
-const STATE_LABELS = {
-  Running: ["running", "Menyala"],
-  Starting: ["starting", "Sedang menyala"],
-  Offline: ["offline", "Mati"],
-  Unavailable: ["offline", "Tidak terjangkau"],
-};
-
 async function refreshServerList() {
   serverList = (await api("/api/servers", { global: true })).servers || [];
   return serverList;
@@ -25,48 +18,59 @@ function stopHomeRefresh() {
 // Unsaved settings, an open edited file or an upload would be lost when leaving a server.
 async function confirmLeaveServer() {
   if (!currentServer) return true;
-  const busy = cfg.pending.size > 0 || editorState.dirty || fm.upload;
-  if (!busy) return true;
-  return Boolean(
-    await ask({
-      title: "Tinggalkan server ini?",
-      text: fm.upload
-        ? "Upload yang sedang berjalan akan dibatalkan."
-        : "Ada perubahan yang belum disimpan dan akan hilang.",
-      confirm: "Tinggalkan",
-      cancel: "Tetap di sini",
-      danger: true,
-    })
-  );
+  const uploading = Boolean(fm.upload || activeUploadController?.sending);
+  if (!uploading && cfg.pending.size === 0 && !editorState.dirty) return true;
+  const yes = await ask({
+    title: "Tinggalkan server ini?",
+    text: uploading
+      ? "Upload yang sedang berjalan akan dibatalkan."
+      : "Ada perubahan yang belum disimpan dan akan hilang.",
+    confirm: "Tinggalkan",
+    cancel: "Tetap di sini",
+    danger: true,
+  });
+  return Boolean(yes);
 }
 
-function renderHomeUser() {
+function cancelUploads() {
+  if (fm.upload) fm.upload.cancelled = true;
+  if (activeUploadController?.sending) activeUploadController.aborted = true;
+}
+
+function renderAccount() {
   const isAdmin = currentUser.role === "admin";
-  $("#home-user-badge").textContent = `${currentUser.username} (${currentUser.role})`;
   $("#account-username").textContent = currentUser.username;
-  $("#account-role").textContent = currentUser.role;
-  $("#account-perms").textContent = isAdmin
-    ? "semua izin di semua server"
-    : Object.entries(currentUser.servers || {})
-        .map(([id, perms]) => `${serverList.find((s) => s.id === id)?.name || id}: ${perms.join(", ") || "tanpa izin"}`)
-        .join(" | ") || "belum ada server";
+  $("#account-role").textContent = isAdmin ? "Admin, akses penuh ke semua server" : "Anggota";
+  const servers = isAdmin ? [] : Object.entries(currentUser.servers || {});
+  $("#account-perms").replaceChildren(...servers.map(([id, perms]) =>
+    h("div", {}, h("div", { className: "row-main" },
+      h("strong", {}, serverList.find((s) => s.id === id)?.name || id),
+      ...(perms.length ? perms.map((p) => h("span", {}, PERM_LABELS[p] || p)) : [h("span", {}, "Belum punya izin")])))));
+  if (!isAdmin && !servers.length) {
+    $("#account-perms").replaceChildren(h("p", { className: "muted" }, "Belum ada server yang dibagikan ke akunmu. Minta admin memberi akses."));
+  }
 }
 
 async function showHome(section, { push = true } = {}) {
   if (!(await confirmLeaveServer())) return;
-  if (fm.upload) fm.upload.cancelled = true;
+  cancelUploads();
   stopServerActivity();
   currentServer = null;
   const isAdmin = currentUser.role === "admin";
-  const page = section === "users" ? (isAdmin ? "users" : "servers") : section === "account" ? "account" : "servers";
+  const buttons = $$("[data-home]");
+  for (const btn of buttons) btn.classList.toggle("hidden", btn.dataset.admin === "true" && !isAdmin);
+  // An unknown page, or one this account may not open, becomes the server list.
+  const current = buttons.find((btn) => btn.dataset.home === section && !btn.classList.contains("hidden")) || buttons[0];
+  const page = current.dataset.home;
 
   $("#app-view").classList.add("hidden");
   $("#home-view").classList.remove("hidden");
-  document.title = "Game Panel";
-  $$("#home-tabs .tab").forEach((tab) => {
-    tab.classList.toggle("hidden", tab.dataset.admin === "true" && !isAdmin);
-    tab.classList.toggle("active", tab.dataset.home === page);
-  });
+  showSideMenu(false);
+  markActive(buttons, (btn) => btn === current);
+  $("#home-title").textContent = current.textContent.trim();
+  document.title = `${current.textContent.trim()} · Game Panel`;
+  $$("[data-home-action]").forEach((btn) => btn.classList.toggle("hidden", btn.dataset.homeAction !== page || !isAdmin));
+  showUserForm(false);
   $$(".home-panel").forEach((panel) => panel.classList.toggle("hidden", panel.id !== `home-${page}`));
   if (push) setRoute(page);
 
@@ -78,7 +82,7 @@ async function showHome(section, { push = true } = {}) {
   }
   // Another page may have opened while the list was loading.
   if (currentServer || !currentUser || $("#home-view").classList.contains("hidden")) return;
-  renderHomeUser();
+  renderAccount();
   if (page === "servers") {
     renderServerGrid();
     stopHomeRefresh();
@@ -95,38 +99,40 @@ async function showHome(section, { push = true } = {}) {
 }
 
 function renderServerCard(server) {
-  const [stateClass, stateLabel] = STATE_LABELS[server.state] || STATE_LABELS.Unavailable;
-  const open = () => enterServer(server.id);
-  const card = h("article", { className: "server-card" },
-    h("div", { className: "server-card-head" },
-      h("span", { className: `status-dot dot-${stateClass}` }),
-      h("h2", {}, server.name),
-      h("span", { className: `badge badge-${stateClass}` }, stateLabel)),
-    h("p", { className: "muted small" }, server.versionLabel || "Minecraft"),
-    h("p", { className: "server-card-players" },
-      server.players ? `${server.players.online} / ${server.players.max} pemain online` : server.state === "Running" ? "Jumlah pemain belum terbaca" : "Tidak ada yang bermain"),
-    server.publicAddress
-      ? h("div", { className: "address-box" }, h("code", {}, server.publicAddress),
-          makeCopyButton(server.publicAddress, "Salin", "Alamat disalin", "btn btn-sm btn-ghost"))
-      : null,
-    h("div", { className: "server-card-actions" },
-      h("button", { type: "button", className: "btn btn-primary", onclick: open }, "Kelola server"),
+  const [stateText, stateColor] = STATE_LABELS[server.state] || STATE_LABELS.Unavailable;
+  const isRunning = server.state === "Running";
+  const fact = (name, ...value) => h("div", {}, h("dt", {}, name), h("dd", {}, ...value));
+  return h("article", { className: "card server-card" },
+    h("header", {}, h("h2", {}, server.name), h("span", { className: `state ${stateColor}` }, stateText)),
+    h("dl", {},
+      fact("Versi", server.versionLabel || "Minecraft"),
+      isRunning ? fact("Pemain", server.players ? `${server.players.online} dari ${server.players.max}` : "Belum terbaca") : null,
+      server.publicAddress
+        ? fact("Alamat", server.publicAddress, makeCopyButton(server.publicAddress, `Salin alamat ${server.name}`))
+        : null),
+    h("div", { className: "btn-row" },
+      h("button", { type: "button", className: "btn", ariaLabel: `Buka ${server.name}`, onclick: () => enterServer(server.id) }, "Buka"),
       currentUser.role === "admin"
-        ? h("button", { type: "button", className: "btn btn-ghost", onclick: () => openServerDialog(server) }, "Edit")
+        ? h("button", { type: "button", className: "btn", ariaLabel: `Edit ${server.name}`, onclick: () => openServerDialog(server) }, "Edit")
         : null));
-  return card;
 }
 
+let gridSignature = "";
+
 function renderServerGrid() {
-  const cards = serverList.map(renderServerCard);
-  if (currentUser.role === "admin") {
-    cards.push(h("button", { type: "button", className: "server-card server-card-add", onclick: () => openServerDialog(null) },
-      h("strong", {}, "+ Tambah server"),
-      h("span", { className: "muted small" }, "Daftarkan server Minecraft lain yang sudah berjalan di Docker.")));
-  } else if (cards.length === 0) {
-    cards.push(h("p", { className: "muted" }, "Belum ada server yang dibagikan ke akunmu. Minta admin memberi akses."));
-  }
-  $("#server-grid").replaceChildren(...cards);
+  // Redrawing an unchanged list would take the focus away every 10 seconds.
+  const signature = JSON.stringify([currentUser.id, serverList]);
+  if (signature === gridSignature && $("#server-grid").childElementCount) return;
+  gridSignature = signature;
+  const isAdmin = currentUser.role === "admin";
+  if (serverList.length) return $("#server-grid").replaceChildren(...serverList.map(renderServerCard));
+  $("#server-grid").replaceChildren(
+    h("div", { className: "card empty" },
+      h("h2", {}, "Belum ada server"),
+      h("p", { className: "muted" }, isAdmin
+        ? "Jalankan server Minecraft di Docker, lalu daftarkan di sini."
+        : "Minta admin membagikan servernya ke akunmu. Setelah itu server muncul di sini."),
+      isAdmin ? h("button", { type: "button", className: "btn btn-primary", onclick: () => openServerDialog(null) }, "Tambah server") : null));
 }
 
 async function enterServer(id, tab, path, { push = true } = {}) {
@@ -135,7 +141,8 @@ async function enterServer(id, tab, path, { push = true } = {}) {
     return;
   }
   if (!(await confirmLeaveServer())) return;
-  if (fm.upload) fm.upload.cancelled = true;
+  cancelUploads();
+  stopServerActivity();
   currentServer = null;
   // Always ask the server: permissions may have changed since the list was loaded.
   try {
@@ -149,14 +156,16 @@ async function enterServer(id, tab, path, { push = true } = {}) {
     return showHome("servers");
   }
 
-  resetServerUi();
+  resetServerUi(server);
   stopHomeRefresh();
   currentServer = server;
   $("#home-view").classList.add("hidden");
   $("#app-view").classList.remove("hidden");
+  showSideMenu(true);
   applyRbacVisibility();
+  showServerState(server.state);
   if (!defaultTab) {
-    showToast("Akunmu belum punya izin apa pun di server ini", true);
+    showToast("Akunmu belum punya izin di server ini. Minta admin menambah izinnya.", true);
     return showHome("servers");
   }
   openServerTab(tab || defaultTab, path);
@@ -168,7 +177,8 @@ async function enterServer(id, tab, path, { push = true } = {}) {
   window.mcMetrics?.startPolling();
   connectConsoleWs();
   resumeRunningJob();
-  statusTimer = setInterval(refreshStatus, 4000);
+  // The server list, used without the status permission, is heavier to build.
+  statusTimer = setInterval(refreshStatus, hasPerm("view_dashboard") ? 4000 : 10000);
 }
 
 // ---------- Admin: add, edit and remove servers ----------
@@ -190,9 +200,16 @@ function openServerDialog(server) {
   $("#server-dialog-title").textContent = server ? `Edit ${server.name}` : "Tambah server";
   $("#server-delete").classList.toggle("hidden", !server);
   $("#server-form-error").classList.add("hidden");
+  form.querySelector("details").open = false;
   $("#server-dialog").showModal();
-  (server ? form.elements.name : form.elements.id).focus();
+  form.elements.name.focus();
 }
+
+// A mistake inside the closed part has to become visible.
+$("#server-form").addEventListener("invalid", (e) => {
+  const fold = e.target.closest("details");
+  if (fold) fold.open = true;
+}, true);
 
 $("#server-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -210,7 +227,7 @@ $("#server-form").addEventListener("submit", async (e) => {
       await api("/api/servers", { method: "POST", body: JSON.stringify(body) });
     }
     $("#server-dialog").close();
-    showToast(editingServer ? "Server diperbarui" : `Server ${body.name} ditambahkan`);
+    showToast(editingServer ? "Perubahan server tersimpan" : `Server ${body.name} ditambahkan`);
     await refreshServerList();
     renderServerGrid();
   } catch (err) {
@@ -226,7 +243,7 @@ $("#server-delete").addEventListener("click", async () => {
   $("#server-dialog").close();
   const yes = await ask({
     title: `Hapus ${server.name} dari panel?`,
-    text: "Container, file world dan arsip backup-nya tidak dihapus. Akses pengguna ke server ini dicabut.",
+    text: "Server, world, dan backup-nya tidak dihapus. Pengguna lain tidak bisa membukanya lagi dari panel ini.",
     confirm: "Hapus dari panel",
     danger: true,
   });
@@ -243,6 +260,51 @@ $("#server-delete").addEventListener("click", async () => {
 
 // ---------- Navigation ----------
 
-$$("#home-tabs .tab").forEach((tab) => tab.addEventListener("click", () => showHome(tab.dataset.home)));
-$("#btn-servers").addEventListener("click", () => showHome("servers"));
-$("#btn-home-logout").addEventListener("click", () => $("#btn-logout").click());
+// The sidebar holds the menu of the open server, or the one of the pages outside it.
+function showSideMenu(inServer) {
+  $("#side-server").classList.toggle("hidden", !inServer);
+  $("#nav-tabs").classList.toggle("hidden", !inServer);
+  $("#home-tabs").classList.toggle("hidden", inServer);
+  if (inServer) markActive($$("[data-home]"), () => false);
+  closeMenuDrawer();
+}
+
+// On small screens the sidebar is a drawer. styles.css uses the same width.
+const wideScreen = window.matchMedia("(min-width: 960px)");
+let menuOpener = null;
+
+function setMenuDrawer(open) {
+  document.body.classList.toggle("menu-open", open);
+  $(".page:not(.hidden)")?.toggleAttribute("inert", open);
+  $$(".menu-btn").forEach((btn) => btn.setAttribute("aria-expanded", String(open)));
+  if (open) $("#menu-close").focus();
+  else menuOpener?.focus();
+}
+
+function closeMenuDrawer() {
+  if (!document.body.classList.contains("menu-open")) return;
+  menuOpener = null; // the page changed, so the focus does not go back
+  $$(".page").forEach((page) => page.removeAttribute("inert"));
+  setMenuDrawer(false);
+}
+
+$$(".menu-btn").forEach((btn) => btn.addEventListener("click", () => {
+  menuOpener = btn;
+  setMenuDrawer(true);
+}));
+$("#menu-close").addEventListener("click", () => setMenuDrawer(false));
+$("#side-veil").addEventListener("click", () => setMenuDrawer(false));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && document.body.classList.contains("menu-open")) setMenuDrawer(false);
+});
+wideScreen.addEventListener("change", closeMenuDrawer);
+
+$$("[data-home]").forEach((btn) => btn.addEventListener("click", () => {
+  closeMenuDrawer();
+  showHome(btn.dataset.home);
+}));
+$("#btn-servers").addEventListener("click", () => {
+  closeMenuDrawer();
+  showHome("servers");
+});
+$("#btn-add-server").addEventListener("click", () => openServerDialog(null));

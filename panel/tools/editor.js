@@ -20,6 +20,7 @@ window.PanelEditor = {
   create(parent, { content, filename, readOnly, onChange, onSave }) {
     // Keep Windows line endings if the file already uses them.
     const eol = content.includes("\r\n") ? "\r\n" : "\n";
+    const isLight = window.matchMedia("(prefers-color-scheme: light)").matches;
     const view = new EditorView({
       parent,
       state: EditorState.create({
@@ -28,7 +29,7 @@ window.PanelEditor = {
           keymap.of([{ key: "Mod-s", preventDefault: true, run: () => (onSave(), true) }, indentWithTab]),
           basicSetup,
           languageFor(filename),
-          oneDark,
+          isLight ? [] : oneDark,
           EditorState.readOnly.of(Boolean(readOnly)),
           EditorView.updateListener.of((u) => u.docChanged && onChange()),
         ],

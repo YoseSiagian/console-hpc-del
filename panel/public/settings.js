@@ -44,11 +44,15 @@ async function refreshConfig({ keepEdits = true, refresh = false } = {}) {
   }
 }
 
+function markChanged(row, item) {
+  row.querySelector(".cfg-mark").textContent = cfg.pending.has(item.key) ? ", belum disimpan" : "";
+}
+
 function setPending(item, value) {
   if (value === item.value) cfg.pending.delete(item.key);
   else cfg.pending.set(item.key, value);
   const row = document.getElementById(`cfg-row-${item.key}`);
-  row.classList.toggle("cfg-changed", cfg.pending.has(item.key));
+  markChanged(row, item);
   row.querySelector(".cfg-warn")?.classList.toggle("hidden", !(Number(value) > item.warnAbove));
   renderSaveBar();
 }
@@ -63,7 +67,7 @@ function renderControl(item) {
       onchange: () => setPending(item, String(input.checked)),
     });
     input.setAttribute("role", "switch");
-    return input;
+    return h("label", { className: "switch-hit" }, input);
   }
   if (item.type === "enum") {
     const select = h("select", { id, disabled, onchange: () => setPending(item, select.value) },
@@ -89,13 +93,13 @@ function renderSetting(item) {
   const row = h("div", { id: `cfg-row-${item.key}`, className: "cfg-row" },
     h("div", { className: "cfg-info" },
       h("label", { htmlFor: `cfg-${item.key}` }, item.label),
-      item.description ? h("span", { className: "muted small" }, item.description) : null,
+      item.description ? h("span", { className: "muted" }, item.description) : null,
       item.warnAbove
-        ? h("span", { className: "cfg-warn small" }, `Di atas ${item.warnAbove} bisa bikin server lag.`)
+        ? h("span", { className: "cfg-warn state-warn" }, `Di atas ${item.warnAbove} bisa membuat server lambat.`)
         : null,
-      h("span", { className: "muted xsmall" }, h("code", {}, item.key), needsRestart ? " · aktif setelah restart" : "")),
+      h("span", { className: "cfg-meta" }, h("code", {}, item.key), needsRestart ? ", aktif setelah restart" : "", h("span", { className: "cfg-mark" }, ""))),
     h("div", { className: `cfg-control cfg-${item.type}` }, renderControl(item)));
-  row.classList.toggle("cfg-changed", cfg.pending.has(item.key));
+  markChanged(row, item);
   row.querySelector(".cfg-warn")?.classList.toggle("hidden", !(Number(currentValue(item)) > item.warnAbove));
   return row;
 }
@@ -106,7 +110,7 @@ function renderConfig() {
   $("#cfg-groups").replaceChildren(
     ...chips.map((g) => {
       const active = !text && g.id === cfg.group;
-      const chip = h("button", { type: "button", className: `tab${active ? " active" : ""}`, onclick: () => {
+      const chip = h("button", { type: "button", className: `seg-btn${active ? " active" : ""}`, onclick: () => {
         cfg.group = g.id;
         $("#cfg-search").value = "";
         renderConfig();
@@ -126,7 +130,7 @@ function renderConfig() {
   }
   $("#cfg-offline").classList.toggle("hidden", cfg.online || !items.some((i) => i.kind === "rule"));
   $("#cfg-list").replaceChildren(
-    ...(items.length ? items.map(renderSetting) : [h("p", { className: "muted" }, "Tidak ada setting yang cocok.")])
+    ...(items.length ? items.map(renderSetting) : [h("p", { className: "muted" }, "Tidak ada pengaturan yang cocok. Coba kata lain.")])
   );
   renderSaveBar();
 }
@@ -173,7 +177,7 @@ async function saveConfig() {
         if (cfg.pending.get(item.key) === config[item.key]) cfg.pending.delete(item.key);
       }
     }
-    showToast("Setting tersimpan");
+    showToast("Pengaturan tersimpan");
   } catch (err) {
     showToast(err.message, true);
   } finally {

@@ -23,30 +23,8 @@ const query = (params) => new URLSearchParams(params).toString();
 const isLockedWorld = (p) =>
   /^world(\/|$)/.test(p) && !/^world\/datapacks(\/|$)/.test(p) && lastServerState !== "Offline";
 
-const ICON_PATHS = {
-  dir: "M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
-  file: "M6 2h8l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM14 2v5h5",
-};
-
-function icon(type) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("class", `fm-icon fm-icon-${type}`);
-  svg.setAttribute("aria-hidden", "true");
-  const shape = document.createElementNS(ns, "path");
-  shape.setAttribute("d", ICON_PATHS[type]);
-  svg.appendChild(shape);
-  return svg;
-}
-
 function fmError(err) {
-  if (err.message === "Session expired") return;
-  const known = {
-    SERVER_RUNNING: "Matikan server dulu untuk mengubah file world.",
-    EXISTS: "Sudah ada file atau folder dengan nama itu.",
-  };
-  showToast(known[err.data?.code] || err.message, true);
+  if (err.message !== "Session expired") showToast(err.message, true);
 }
 
 async function fmRun(action, done) {
@@ -56,7 +34,7 @@ async function fmRun(action, done) {
   } catch (err) {
     fmError(err);
   }
-  await fmReload();
+  if (currentServer) await fmReload();
 }
 
 // ---------- Editor ----------
@@ -202,9 +180,9 @@ async function refreshQuickConfigs() {
     $("#quick-configs").replaceChildren(
       ...(files.length
         ? files.map((f) =>
-            h("button", { type: "button", className: "btn btn-sm btn-ghost", onclick: () => editQuickConfig(f.path) }, f.path)
+            h("button", { type: "button", className: "btn", onclick: () => editQuickConfig(f.path) }, f.path)
           )
-        : [h("span", { className: "muted small" }, "Belum ada file config. Nyalakan server sekali dulu.")])
+        : [h("span", { className: "muted" }, "Belum ada file pengaturan. Nyalakan server sekali supaya file dibuat.")])
     );
   } catch (err) {
     fmError(err);
@@ -215,8 +193,10 @@ async function refreshQuickConfigs() {
 
 async function openFolder(path, { push = true } = {}) {
   if (!hasPerm("files_manage")) return;
+  const serverId = currentServer.id;
   try {
     const { path: opened, entries } = await api(`/api/fm/list?${query({ path })}`);
+    if (currentServer?.id !== serverId) return;
     fm.path = opened;
     fm.entries = entries;
     fm.view = "folder";
@@ -254,9 +234,9 @@ function renderFmNotice() {
   if (fm.view === "trash") {
     text = "File di sini dihapus permanen setelah 30 hari.";
   } else if (isLockedWorld(fm.path)) {
-    text = "Server sedang menyala, jadi file world hanya bisa dilihat dan diunduh. Matikan server untuk mengubahnya.";
-  } else if (/^plugins(\/|$)/.test(fm.path)) {
-    text = "Server ini memakai NeoForge 1.21.1, yang menjalankan mod di folder mods/, bukan plugin.";
+    text = "File world hanya bisa diubah saat server mati. Sekarang kamu bisa melihat dan mengunduhnya.";
+  } else if (/^plugins(\/|$)/.test(fm.path) && /neoforge|forge|fabric/i.test(currentServer.versionLabel || "")) {
+    text = "Server NeoForge menjalankan mod dari folder mods, bukan plugin dari folder ini.";
   }
   $("#fm-notice").textContent = text;
   $("#fm-notice").classList.toggle("hidden", !text);
@@ -291,7 +271,7 @@ function renderFm() {
     );
   }
   if (fm.entries.length === 0) {
-    rows.push(h("p", { className: "fm-empty muted" }, "Folder ini kosong. Tarik file ke sini untuk mengunggah."));
+    rows.push(h("p", { className: "fm-empty" }, "Folder ini kosong. Tekan Upload file, atau tarik file ke sini."));
   }
   $("#fm-list").replaceChildren(...rows);
   const all = $("#fm-select-all");
@@ -313,16 +293,12 @@ function renderEntry(entry) {
     },
   });
   const row = h("div", { className: `fm-row${fm.selected.has(path) ? " fm-row-selected" : ""}` },
-    check,
+    h("label", { className: "fm-check" }, check),
     h("button", { type: "button", className: "fm-name", title: entry.name, onclick: () => openEntry(path, entry) },
       icon(entry.type === "dir" ? "dir" : "file"), h("span", {}, entry.name)),
     h("span", { className: "fm-size muted" }, entry.type === "dir" ? "" : formatBytes(entry.size)),
     h("span", { className: "fm-date muted" }, formatWibDate(entry.modifiedAt)),
-    h("button", { type: "button", className: "fm-more", ariaLabel: `Menu ${entry.name}`, onclick: (e) => {
-      const box = e.currentTarget.getBoundingClientRect();
-      openMenu(box.right, box.bottom, entryMenu(path, entry));
-      e.stopPropagation();
-    } }, "⋯"));
+    moreButton(`Pilihan untuk ${entry.name}`, () => entryMenu(path, entry)));
   row.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     openMenu(e.clientX, e.clientY, entryMenu(path, entry));
@@ -336,7 +312,7 @@ function openEntry(path, entry) {
   return ask({
     title: baseName(path),
     text: ARCHIVE_RE.test(path)
-      ? "Ini arsip. Ekstrak dari menu ⋯, atau unduh sekarang?"
+      ? "Ini arsip. Untuk membukanya di server, pilih Ekstrak dari tombol titik tiga. Unduh sekarang?"
       : "File ini bukan teks, jadi tidak bisa diedit di sini. Unduh?",
     confirm: "Unduh",
   }).then((yes) => yes && download(path));
@@ -476,11 +452,11 @@ async function openTrash() {
             h("div", { className: "fm-row fm-row-wide" },
               h("span", { className: "fm-name" }, icon(item.type), h("span", {}, item.path)),
               h("span", { className: "fm-date muted" }, `${formatWibDate(item.deletedAt)}, oleh ${item.deletedBy}`),
-              h("button", { type: "button", className: "btn btn-sm btn-ghost", onclick: () =>
+              h("button", { type: "button", className: "btn", onclick: () =>
                 fmRun(() => api(`/api/fm/trash/${item.id}/restore`, { method: "POST" }), `${item.path} dikembalikan`) }, "Kembalikan"),
-              h("button", { type: "button", className: "btn btn-sm btn-danger", onclick: () => purge(item) }, "Hapus permanen"))
+              h("button", { type: "button", className: "btn btn-risk", onclick: () => purge(item) }, "Hapus permanen"))
           )
-        : [h("p", { className: "fm-empty muted" }, "Sampah kosong.")])
+        : [h("p", { className: "fm-empty" }, "Sampah kosong.")])
     );
   } catch (err) {
     fmError(err);
@@ -517,10 +493,10 @@ async function runSearch() {
     const rows = results.map((r) =>
       h("div", { className: "fm-row fm-row-wide" },
         h("button", { type: "button", className: "fm-name", onclick: () => openEntry(r.path, r) }, icon(r.type), h("span", {}, r.path)),
-        h("button", { type: "button", className: "btn btn-sm btn-ghost", onclick: () => openFolder(parentPath(r.path)) }, "Buka lokasi"))
+        h("button", { type: "button", className: "btn", onclick: () => openFolder(parentPath(r.path)) }, "Buka lokasi"))
     );
-    if (!results.length) rows.push(h("p", { className: "fm-empty muted" }, `Tidak ada nama file yang cocok dengan "${text}".`));
-    if (truncated) rows.push(h("p", { className: "fm-empty muted" }, "Hanya 200 hasil pertama yang ditampilkan."));
+    if (!results.length) rows.push(h("p", { className: "fm-empty" }, `Tidak ada nama file yang cocok dengan "${text}".`));
+    if (truncated) rows.push(h("p", { className: "fm-empty" }, "Hanya 200 hasil pertama yang ditampilkan."));
     $("#fm-list").replaceChildren(...rows);
   } catch (err) {
     fmError(err);
@@ -546,6 +522,7 @@ async function readDroppedEntry(entry, prefix = "") {
 }
 
 async function uploadOne({ file, path }, dir, overwrite, upload, onProgress) {
+  const { server } = upload;
   const uploadId = [...crypto.getRandomValues(new Uint8Array(16))]
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("")
@@ -561,6 +538,7 @@ async function uploadOne({ file, path }, dir, overwrite, upload, onProgress) {
         try {
           result = await api(`/api/fm/upload?${query(params)}`, {
             method: "PUT",
+            server,
             rawBody: true,
             headers: { "Content-Type": "application/octet-stream" },
             body: piece,
@@ -576,7 +554,7 @@ async function uploadOne({ file, path }, dir, overwrite, upload, onProgress) {
       offset = result.offset;
     }
   } catch (err) {
-    api(`/api/fm/upload/${uploadId}`, { method: "DELETE" }).catch(() => {});
+    api(`/api/fm/upload/${uploadId}`, { method: "DELETE", server }).catch(() => {});
     throw err;
   }
 }
@@ -603,7 +581,7 @@ async function uploadFiles(files) {
     return;
   }
 
-  const upload = { cancelled: false };
+  const upload = { cancelled: false, server: currentServer.id };
   fm.upload = upload;
   const total = files.reduce((sum, f) => sum + f.file.size, 0);
   let sent = 0;
@@ -642,6 +620,7 @@ async function uploadFiles(files) {
   } else {
     showToast(upload.cancelled ? `Dibatalkan. ${finished} file sudah terunggah.` : `${finished} file terunggah`);
   }
+  if (currentServer?.id !== upload.server) return;
   refreshStatus();
   await fmReload();
 }
