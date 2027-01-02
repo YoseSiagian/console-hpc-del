@@ -10,6 +10,7 @@
 
   let range = "1h";
   let samples = [];
+  let period = null; // { from, to, intervalMs }: the charts always show the whole chosen period
   let pollTimer = null;
   let totals = "";
 
@@ -46,7 +47,14 @@
     $("#stat-net-rx").textContent = formatSpeed(server.netRxBps);
     $("#stat-net-tx").textContent = formatSpeed(server.netTxBps);
     totals = server.state === "Offline" ? "" : `Internet sejak menyala: masuk ${formatBytes(server.netRxBytes)}, keluar ${formatBytes(server.netTxBytes)}`;
-    $("#usage-note").textContent = totals;
+    renderNote();
+  }
+
+  // Says why the left side is empty while there is less history than the chosen period.
+  function renderNote() {
+    const first = samples[0]?.ts;
+    const partial = period && first - period.from > 60_000;
+    $("#usage-note").textContent = [totals, partial ? `Data grafik baru ada sejak pukul ${formatClock(first)}` : ""].filter(Boolean).join(". ");
   }
 
   function svgPath(className, d) {
@@ -66,21 +74,22 @@
 
     const area = h("div", { className: "plot-area" });
     area.append(svg);
-    const first = samples[0]?.ts;
-    const last = samples[samples.length - 1]?.ts;
-    const xOf = (s) => (last > first ? ((s.ts - first) / (last - first)) * 100 : 100);
+    const xOf = (s) => clamp(((s.ts - period.from) / (period.to - period.from)) * 100, 0, 100);
 
-    if (samples.length < 2) {
+    if (!period || samples.length < 2) {
       area.append(h("span", { className: "plot-empty" }, "Mengumpulkan data"));
     } else {
       for (const line of series) {
-        const points = samples.map((s) => `${xOf(s).toFixed(2)} ${(100 - clamp(line.value(s) / max, 0, 1) * 100).toFixed(2)}`);
-        svg.append(svgPath(line.className, `M${points.join("L")}`));
+        // A longer pause between samples leaves a gap instead of a made-up line.
+        const d = samples.map((s, i) => {
+          const joined = i > 0 && s.ts - samples[i - 1].ts <= period.intervalMs * 4;
+          return `${joined ? "L" : "M"}${xOf(s).toFixed(2)} ${(100 - clamp(line.value(s) / max, 0, 1) * 100).toFixed(2)}`;
+        });
+        svg.append(svgPath(line.className, d.join("")));
       }
       addHover(area, series, xOf);
     }
-    const middle = samples.length > 2 ? (first + last) / 2 : null;
-    const times = samples.length < 2 ? [] : [first, middle, last].filter(Boolean).map((ts) => h("span", {}, formatClock(ts)));
+    const times = !period || samples.length < 2 ? [] : [period.from, (period.from + period.to) / 2, period.to].map((ts) => h("span", {}, formatClock(ts)));
     container.replaceChildren(
       h("div", { className: "plot" },
         h("div", { className: "plot-y" }, ...labels.map((text) => h("span", {}, text))),
@@ -137,15 +146,18 @@
     });
   }
 
-  async function refreshHistory() {
+  async function refreshHistory({ force = false } = {}) {
     if (!currentServer || !hasPerm("view_dashboard")) return;
     const serverId = currentServer.id;
     try {
       const res = await api(`/api/metrics/history?range=${range}`);
-      if (currentServer?.id !== serverId) return;
+      // Skip an answer for a server or period the user has since left.
+      if (currentServer?.id !== serverId || res.range !== range) return;
+      period = { from: res.from, to: res.to, intervalMs: res.intervalMs };
       samples = Array.isArray(res.samples) ? res.samples : [];
       // Redrawing would take away the value someone is reading.
-      if (!document.querySelector(".plot-tip")) renderCharts();
+      if (force || !document.querySelector(".plot-tip")) renderCharts();
+      renderNote();
     } catch {
       // Keep the last charts on a short connection problem
     }
@@ -164,6 +176,8 @@
 
   function reset() {
     samples = [];
+    period = null;
+    totals = "";
     for (const id of ["#stat-cpu", "#stat-ram", "#stat-net-rx", "#stat-net-tx", "#usage-note"]) $(id).textContent = "";
     renderCharts();
   }
@@ -175,7 +189,7 @@
         b.classList.toggle("active", b === btn);
         b.setAttribute("aria-pressed", String(b === btn));
       });
-      refreshHistory();
+      refreshHistory({ force: true });
     });
   });
 

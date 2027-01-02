@@ -129,6 +129,8 @@ function createServerRegistry({
     return file.match(/^password=(.*)$/m)?.[1]?.trim() || "";
   }
 
+  const metricsFile = (id) => (panelDataDir ? path.join(panelDataDir, `metrics-${id}.json`) : null);
+
   function build(config) {
     const deps = depsFor(config.id) || {};
     const dockerService = deps.dockerService || createDockerService(docker, { container: config.container });
@@ -136,7 +138,7 @@ function createServerRegistry({
       deps.rconService ||
       createRconService({ host: config.rconHost, port: config.rconPort, password: () => readRconPassword(config) });
     const slpService = deps.slpService || createSlpService({ host: config.slpHost, port: config.slpPort });
-    const metricsService = deps.metricsService || createMetricsService({ dockerService, slpService });
+    const metricsService = deps.metricsService || createMetricsService({ dockerService, slpService, file: metricsFile(config.id) });
     const mcDataService = deps.mcDataService || createMcDataService(config.dataDir);
     const backupService =
       deps.backupService ||
@@ -231,6 +233,7 @@ function createServerRegistry({
       if (db.listServers().length <= 1) throw fail("The last server cannot be removed");
       dispose(id);
       db.deleteServer(id);
+      if (metricsFile(id)) fs.rm(metricsFile(id), { force: true }).catch(() => {});
     },
     startSchedulers() {
       schedulersRunning = true;

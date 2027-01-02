@@ -2,6 +2,9 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 
 const { calcCpuStats, calcNetworkTotals, createDockerService } = require("../src/dockerService");
 const { createMetricsService } = require("../src/metricsService");
@@ -165,6 +168,42 @@ test("createMetricsService caps ring buffer, filters 15m vs 1h windows, and neve
   assert.equal(m15.samples.length, 2);
   assert.equal(m15.samples[0].cpuPercent, 3);
   assert.equal(m15.samples[1].cpuPercent, 4);
+});
+
+test("usage history survives a panel restart and always reports the whole period", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mc-panel-metrics-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "metrics-main.json");
+  let clock = 1_000_000_000_000;
+  const create = () => createMetricsService({ file, now: () => clock });
+  const minutes = (n) => n * 60 * 1000;
+
+  const first = create();
+  for (let i = 0; i < 40; i += 1) {
+    first.pushSample({ state: "Running", cpuPercent: i });
+    clock += minutes(1);
+  }
+
+  // A new service stands for the panel after a restart.
+  const second = create();
+  const hour = second.getHistory({ range: "1h" });
+  const quarter = second.getHistory({ range: "15m" });
+  assert.equal(hour.samples.length, 40);
+  assert.equal(quarter.samples.length, 15);
+  assert.equal(hour.to - hour.from, minutes(60));
+  assert.equal(quarter.to - quarter.from, minutes(15));
+  assert.equal(hour.to, clock);
+
+  // Samples older than an hour are not brought back.
+  clock += minutes(50);
+  assert.equal(create().getHistory().samples.length, 10);
+
+  // A damaged file must not stop the panel.
+  fs.writeFileSync(file, "{ rusak");
+  const third = create();
+  assert.equal(third.getHistory().samples.length, 0);
+  third.pushSample({ state: "Running", cpuPercent: 5 });
+  assert.equal(create().getHistory().samples.length, 1);
 });
 
 test("GET /api/metrics/history enforces auth and view_dashboard permission", async (t) => {

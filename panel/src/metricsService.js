@@ -1,15 +1,46 @@
 "use strict";
 
+const fs = require("node:fs");
+
+const WINDOWS_MS = { "15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000 };
+
+// `file` keeps the last hour across panel restarts. Without it the history lives in memory only.
 function createMetricsService({
   dockerService,
   slpService,
   sampleIntervalMs = 10_000,
   maxSamples = 360,
+  file = null,
+  saveIntervalMs = 60_000,
   now = () => Date.now(),
 } = {}) {
-  const samples = [];
+  const samples = loadSamples();
+  let savedAt = 0;
   let timer = null;
   let inFlight = false;
+
+  function loadSamples() {
+    if (!file) return [];
+    try {
+      const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+      const oldest = now() - WINDOWS_MS["1h"];
+      return saved.filter((s) => s && Number.isFinite(s.ts) && s.ts >= oldest && s.ts <= now()).slice(-maxSamples);
+    } catch {
+      // No history yet, or an unreadable file: start empty.
+      return [];
+    }
+  }
+
+  function saveSamples() {
+    if (!file) return;
+    savedAt = now();
+    try {
+      fs.writeFileSync(`${file}.tmp`, JSON.stringify(samples), { mode: 0o600 });
+      fs.renameSync(`${file}.tmp`, file);
+    } catch {
+      // The charts keep working from memory
+    }
+  }
 
   function pushSample(summary, playersOnline = 0) {
     if (!summary || typeof summary !== "object") return null;
@@ -40,6 +71,7 @@ function createMetricsService({
     if (samples.length > maxSamples) {
       samples.splice(0, samples.length - maxSamples);
     }
+    if (now() - savedAt >= saveIntervalMs) saveSamples();
     return sample;
   }
 
@@ -74,12 +106,14 @@ function createMetricsService({
 
   function getHistory({ range = "1h" } = {}) {
     const normalizedRange = range === "15m" ? "15m" : "1h";
-    const windowMs = normalizedRange === "15m" ? 15 * 60 * 1000 : 60 * 60 * 1000;
-    const cutoff = now() - windowMs;
-    const filtered = samples.filter((s) => s.ts >= cutoff);
+    const to = now();
+    const from = to - WINDOWS_MS[normalizedRange];
+    const filtered = samples.filter((s) => s.ts >= from);
     return {
       range: normalizedRange,
       intervalMs: sampleIntervalMs,
+      from,
+      to,
       samples: filtered,
       latest: filtered.length > 0 ? filtered[filtered.length - 1] : null,
     };
@@ -98,6 +132,7 @@ function createMetricsService({
     if (!timer) return;
     clearInterval(timer);
     timer = null;
+    saveSamples();
   }
 
   return {
